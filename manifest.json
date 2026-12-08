@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "myio-mcp",
   "display_name": "myIO-MCP",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "MCP server for the myIO smart home controller: outputs, thermostats, shutters, RGB, sensors, timers, scenes, users, Flow rules, scripts, diagnostics, logs, files, Shelly, MQTT, Cloud, alarm, MIA, network, KNX, DALI, DMX, Modbus - with read-back, several controllers, resources (live state, logs, docs) and prompts (heating overview, why does X not switch, daily diagnostics, new Flow rule)",
   "author": {
     "name": "SmarthomeNinja",
@@ -26,6 +26,7 @@
         "MYIO_PASSWORD": "${user_config.MYIO_PASSWORD}",
         "MYIO_NAME": "${user_config.MYIO_NAME}",
         "MYIO_SERVERS": "${user_config.MYIO_SERVERS}",
+        "MYIO_TLS_PIN": "${user_config.MYIO_TLS_PIN}",
         "MYIO_WRITE": "${user_config.MYIO_WRITE}",
         "MYIO_TOOLSETS": "${user_config.MYIO_TOOLSETS}"
       }
@@ -35,7 +36,7 @@
     "MYIO_BASE_URL": {
       "type": "string",
       "title": "myIO Server URL",
-      "description": "The full URL of your myIO controller (e.g. http://192.168.1.178)",
+      "description": "The address of your myIO controller (e.g. http://192.168.1.178). A controller with firmware 4.42.9 or newer is reached over HTTPS automatically.",
       "required": false,
       "sensitive": false
     },
@@ -67,6 +68,14 @@
       "description": "JSON list to use more than one controller, e.g. [{\"name\":\"Ground floor\",\"url\":\"http://192.168.1.178\",\"username\":\"admin\",\"password\":\"...\"},{\"name\":\"Upstairs\",\"url\":\"http://192.168.1.177\",...}] - overrides the single URL above",
       "required": false,
       "sensitive": true,
+      "default": ""
+    },
+    "MYIO_TLS_PIN": {
+      "type": "string",
+      "title": "TLS key fingerprint (optional)",
+      "description": "Controllers with firmware 4.42.9 or newer serve HTTPS with their own key. Paste the SHA-256 fingerprint the controller shows (display: Diag page; info.json: tls_spki) to pin it. When left empty, the key seen on the first HTTPS connection is remembered and checked from then on.",
+      "required": false,
+      "sensitive": false,
       "default": ""
     },
     "MYIO_WRITE": {

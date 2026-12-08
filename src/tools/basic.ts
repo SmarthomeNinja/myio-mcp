@@ -22,7 +22,7 @@ export function registerBasicTools(server: McpServer, ctx: ToolContext): void {
     annotations: RO,
   }, async () => {
     const rows = await Promise.all(reg.clients.map(async c => {
-      try { const { info } = await c.info(true); return `${c.name} (${c.origin}): firmware ${info.version ?? '?'}, name "${info.name ?? ''}", CPU ${info.CPU ?? '?'}, right ${info.right ?? '?'}, serial ${info.serial ?? '?'}`; }
+      try { const { info } = await c.info(true); return `${c.name} (${c.origin}): firmware ${info.version ?? '?'}, name "${info.name ?? ''}", CPU ${info.CPU ?? '?'}, right ${info.right ?? '?'}, serial ${info.serial ?? '?'}${c.security ? ` · ${c.security}` : ''}`; }
       catch (e) { return `${c.name} (${c.origin}): UNREACHABLE - ${(e as Error).message}`; }
     }));
     return text(`Controllers (default: ${reg.names[0]}):\n` + rows.map(r => '  ' + r).join('\n'));
@@ -44,6 +44,7 @@ export function registerBasicTools(server: McpServer, ctx: ToolContext): void {
       `this account: right=${info.right ?? 'unknown (old firmware)'} (0 admin / 1 editor / 2 user) · uptime ${info.uptime ?? '?'} s · reset cause ${info.reset_cause ?? '?'}`,
       `features: inputs ${supports(v, FEAT.inputs) ? 'yes' : 'no'}, universal sensors ${supports(v, FEAT.usens) ? 'yes' : 'no'}, Flow ${supports(v, FEAT.flow) ? 'yes' : 'no'}, Script ${supports(v, FEAT.script) ? 'yes' : 'no'}`,
     ];
+    if (client.security) lines.push(`connection: ${client.security}`);
     if (info.pca_online || info.pcf_online || info.inp_online) lines.push(`I2C expanders found: pca_online=${JSON.stringify(info.pca_online ?? [])} pcf_online=${JSON.stringify(info.pcf_online ?? [])} inp_online=${JSON.stringify(info.inp_online ?? [])}`);
     if (info.exp_q !== undefined) lines.push(`RS485 expanders: ${info.exp_q}, online ${JSON.stringify(info.exp_online ?? [])}`);
     if (info.qhealth !== undefined) lines.push(`storage: qhealth=${info.qhealth} (1 = settings writable) qheal=${info.qheal} eepbak=${info.eepbak}`);

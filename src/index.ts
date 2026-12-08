@@ -9,6 +9,10 @@
  *   MYIO_PASSWORD         Basic Auth password
  *   MYIO_NAME             label of the controller in replies (default: host of the URL)
  *   MYIO_SERVERS          several controllers: JSON array [{"name","url","username","password"}] (overrides the three above)
+ *   MYIO_TLS_PIN          HTTPS (controller firmware 4.42.9+): the controller's TLS key fingerprint (SHA-256, 64 hex digits; in
+ *                         MYIO_SERVERS: "tlsPin"). Without it the key seen on the first HTTPS connection is remembered.
+ *   MYIO_TLS_STATE        file that remembers which controllers use HTTPS and their key (default ~/.myio-mcp/tls-state.json;
+ *                         "off" = memory only)
  *   MYIO_WRITE            write level allowed to the AI: read (read-only tools only), state (switch outputs, thermostat targets, run
  *                         flows/scripts...), config (names, timers, scenes, structures, input/output configuration), admin (users,
  *                         permissions). Default: config.

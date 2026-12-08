@@ -52,6 +52,8 @@ export class MyIOClient {
   }
 
   get origin(): string { return this.transport.origin; }
+  /** [1.8.0] HTTPS-nel a kulcs ujjlenyomata + a bizalom forrasa; http-n es a felhos szallitasnal undefined */
+  get security(): string | undefined { return this.transport.security; }
   get requests(): number { return this.transport.requests; }
 
   request(method: string, path: string, body?: string | Buffer, contentType?: string, opts: RequestOpts = {}): Promise<HttpResult> {

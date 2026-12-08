@@ -233,3 +233,18 @@ test('modbus 4.30: device lost state + panel watchdog note in myio_modbus', asyn
     assert.match(r.text, /panel restarted by its watchdog \(1x since power-on\)/);
   } finally { await c.close(); await m.close(); }
 });
+
+test('stored passwords on firmware 4.34+: the page fields are empty, the state comes from <key>set', async () => {
+  const m = await startMock({ version: '4.37.0' });
+  const c = await connect({ MYIO_BASE_URL: m.url });
+  try {
+    let r = await callText(c, 'myio_mqtt');
+    assert.match(r.text, /user "", password \(set, hidden\)/); assert.ok(!/secret/.test(r.text), 'no secret in output');
+    r = await callText(c, 'myio_network');
+    assert.match(r.text, /STA SSID "Home" password \(set, hidden\)/); assert.match(r.text, /AP SSID "myIO-x" password \(set, hidden\)/); assert.ok(!/wifipw|appw12345/.test(r.text));
+    r = await callText(c, 'myio_mqtt_set', { password: '' });
+    assert.equal(r.isError, false, r.text); assert.match(r.text, /password \(not set\)/);
+    r = await callText(c, 'myio_shelly');
+    assert.match(r.text, /auth off, password none/);
+  } finally { await c.close(); await m.close(); }
+});

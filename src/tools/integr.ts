@@ -16,6 +16,9 @@ import { ToolContext, RO, WR_CFG, WR_CFG_SET, WR_ADM, text, fail, serverArg, sle
 type J = Record<string, unknown>;
 const ip4 = (a: unknown): string => (Array.isArray(a) ? a.join('.') : String(a ?? ''));
 const yes = (v: unknown): string => (num(v) ? 'yes' : 'no');
+/** tarolt jelszo allapota: a 4.34+ fw a jelszot SOSEM adja ki (a mezo ures), helyette a <kulcs>set mondja meg, van-e mentve;
+ *  regebbi fw-n (es a Due-n) a mezo erteke dont. A jelszo maga egyik uton sem megy tovabb. */
+const pwState = (vb: VarBlock, key: string): string => (vb.has(`${key}set`) ? (vnum(vb, `${key}set`) ? '(set, hidden)' : '(not set)') : String(maskSecret('pw', vstr(vb, key))));
 const SH_METRIC = ['-', 'temperature', 'humidity', 'power W', 'voltage V', 'current A', 'energy', 'device temperature'];
 const SH_INMODE = ['button (hit/press)', 'toggle (press/release)', 'hit only'];
 const MQ_STATE = ['off', 'waiting (backoff)', 'TCP connect', 'MQTT connect', 'CONNECTED', 'sleeping (economy)', 'TLS handshake', 'subscribing'];
@@ -148,7 +151,7 @@ export function registerIntegrationTools(server: McpServer, ctx: ToolContext): v
       (d.drv as number[] ?? []).forEach((id, ch) => { if (id) binds.push(`ch${ch} follows output ${id}`); });
       (d.insw as number[] ?? []).forEach((sw, ch) => { if (sw) binds.push(`ch${ch} input -> button ${sw} (${SH_INMODE[(d.inmode as number[])[ch]] ?? '?'})`); });
       (d.seni as number[] ?? []).forEach((us, s) => { if (us) binds.push(`sensor slot ${s}: ${SH_METRIC[(d.senm as number[])[s]] ?? '?'} ch${(d.senc as number[])[s]} -> usens ${us}`); });
-      L.push(`  #${k} "${d.description ?? ''}" ${d.ip} gen${d.gen} ${d.model ?? ''} (${d.id ?? ''}) - ${num(d.online) ? 'online' : 'OFFLINE'}${num(d.dis) ? ', DISABLED' : ''}${num(d.slp) ? ', battery/sleepy' : ''}, poll ${d.poll} ms, auth ${num(d.authen) ? 'on' : 'off'}${num(d.valid) ? `, state ${num(d.state) ? 'ON' : 'OFF'}` : ''}${num(d.push) ? ', webhook push pending' : ''}`);
+      L.push(`  #${k} "${d.description ?? ''}" ${d.ip} gen${d.gen} ${d.model ?? ''} (${d.id ?? ''}) - ${num(d.online) ? 'online' : 'OFFLINE'}${num(d.dis) ? ', DISABLED' : ''}${num(d.slp) ? ', battery/sleepy' : ''}, poll ${d.poll} ms, auth ${num(d.authen) ? 'on' : 'off'}${d.pwset !== undefined ? `, password ${num(d.pwset) ? 'set' : 'none'}` : ''}${num(d.valid) ? `, state ${num(d.state) ? 'ON' : 'OFF'}` : ''}${num(d.push) ? ', webhook push pending' : ''}`);
       if (binds.length) L.push(`     ${binds.join('; ')}`);
     }
     if (scan) {
@@ -275,7 +278,7 @@ export function registerIntegrationTools(server: McpServer, ctx: ToolContext): v
   const mqttText = (c: MyIOClient, vb: VarBlock) => {
     const chg = vnum(vb, 'mq_chg'), per = vnum(vb, 'mq_per');
     const L = [`${c.name} MQTT client: ${vnum(vb, 'mq_en') ? 'ENABLED' : 'disabled'} - ${MQ_STATE[vnum(vb, 'mq_state')] ?? vnum(vb, 'mq_state')}${vnum(vb, 'mq_dirty') ? ' (UNSAVED changes - myio_mqtt_set save=true)' : ''}`,
-      `  broker ${vstr(vb, 'mq_host') || '(none)'}:${vnum(vb, 'mq_port')} (resolved ${vstr(vb, 'mq_bip')}), user "${vstr(vb, 'mq_user')}", password ${maskSecret('mq_pw', vstr(vb, 'mq_pw'))}${vb.has('mq_tls') ? `, TLS ${yes(vnum(vb, 'mq_tls'))} (key ${maskSecret('mq_tkey', vstr(vb, 'mq_tkey'))})` : ''}`,
+      `  broker ${vstr(vb, 'mq_host') || '(none)'}:${vnum(vb, 'mq_port')} (resolved ${vstr(vb, 'mq_bip')}), user "${vstr(vb, 'mq_user')}", password ${pwState(vb, 'mq_pw')}${vb.has('mq_tls') ? `, TLS ${yes(vnum(vb, 'mq_tls'))} (key ${maskSecret('mq_tkey', vstr(vb, 'mq_tkey'))})` : ''}`,
       `  client id "${vstr(vb, 'mq_cid')}" (empty = myio-<host>), base topic "${vstr(vb, 'mq_base') || vstr(vb, 'mq_host_eff')}", retain ${yes(vnum(vb, 'mq_ret'))}, QoS ${vnum(vb, 'mq_qos')}, Home Assistant discovery ${yes(vnum(vb, 'mq_ha'))}${vb.has('mq_eco') ? `, economy ${yes(vnum(vb, 'mq_eco'))}` : ''}`,
       `  publish on change: buttons ${yes(chg & 1)}, outputs ${yes(chg & 2)}, sensor activators ${yes(chg & 4)}; periodic every ${vnum(vb, 'mq_pers')} s: outputs ${yes(per & 1)}, temperatures ${yes(per & 2)}, humidity ${yes(per & 4)}, usens ${yes(per & 8)}, SDM ${yes(per & 16)}`,
       `  subscribe (control from MQTT) ${yes(vnum(vb, 'mq_sub'))}, command channel ${yes(vnum(vb, 'mq_cmd'))} (slot ${vnum(vb, 'mq_cslot')}); dropped events ${vnum(vb, 'mq_drop')}, commands received ${vnum(vb, 'mq_cmdrx')}, denied ${vnum(vb, 'mq_subden')}, sensor values received ${vnum(vb, 'mq_senrx')}`];
@@ -565,8 +568,8 @@ export function registerIntegrationTools(server: McpServer, ctx: ToolContext): v
     return [`${c.name} network: host name "${vstr(vb, 'net_host')}" (mDNS ${vstr(vb, 'net_mdns')}.local)${vnum(vb, 'net_dirty') ? ' - UNSAVED changes' : ''}`,
       `  LAN: ${vnum(vb, 'neth_en') ? 'enabled' : 'DISABLED'}, ${vnum(vb, 'neth_dhcp') ? 'DHCP' : 'static'}${vnum(vb, 'neth_pri') ? ' (static IP primary, DHCP fallback)' : ''}, static ${ip4(varr(vb, 'neth_ip'))}/${ip4(varr(vb, 'neth_mask'))} gw ${ip4(varr(vb, 'neth_gw'))} dns ${ip4(varr(vb, 'neth_dns'))}; `
       + `link ${vnum(vb, 'net_link') === 1 ? 'UP' : 'DOWN'}, live ${Number(up[0]) ? addr[0] : 'not up'}`,
-      `  WiFi mode ${wm[vnum(vb, 'nwifi_mode')] ?? vnum(vb, 'nwifi_mode')} (running ${wm[vnum(vb, 'net_run_mode')] ?? vnum(vb, 'net_run_mode')}); STA SSID "${vstr(vb, 'nsta_ssid')}" password ${maskSecret('pw', vstr(vb, 'nsta_pw'))}, ${vnum(vb, 'nsta_dhcp') ? 'DHCP' : `static ${ip4(varr(vb, 'nsta_ip'))}`}, live ${Number(up[1]) ? addr[1] : 'not up'}, RSSI ${vnum(vb, 'net_rssi')} dBm`,
-      `  AP SSID "${vstr(vb, 'nap_ssid')}" password ${maskSecret('pw', vstr(vb, 'nap_pw'))} channel ${vnum(vb, 'nap_ch')}, live ${Number(up[2]) ? addr[2] : 'not up'}`,
+      `  WiFi mode ${wm[vnum(vb, 'nwifi_mode')] ?? vnum(vb, 'nwifi_mode')} (running ${wm[vnum(vb, 'net_run_mode')] ?? vnum(vb, 'net_run_mode')}); STA SSID "${vstr(vb, 'nsta_ssid')}" password ${pwState(vb, 'nsta_pw')}, ${vnum(vb, 'nsta_dhcp') ? 'DHCP' : `static ${ip4(varr(vb, 'nsta_ip'))}`}, live ${Number(up[1]) ? addr[1] : 'not up'}, RSSI ${vnum(vb, 'net_rssi')} dBm`,
+      `  AP SSID "${vstr(vb, 'nap_ssid')}" password ${pwState(vb, 'nap_pw')} channel ${vnum(vb, 'nap_ch')}, live ${Number(up[2]) ? addr[2] : 'not up'}`,
       `  services per interface: ${sm.map((m, i) => `${smName[i]}: ${ifs(Number(m))}`).join('; ')}`].join('\n');
   };
   server.registerTool('myio_network', {

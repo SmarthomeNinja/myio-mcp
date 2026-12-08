@@ -55,7 +55,13 @@ More: [Talk to your home](https://myio.hu/en/blog/talk-to-your-home) ·
 > **Privacy:** the MCP server runs locally, but the AI assistant runs on its provider's servers. Your
 > questions, and what it reads to answer them (e.g. temperatures, output names), reach the provider.
 
-## Status (1.7.0, 2026-11-23)
+## Status (1.8.0, 2026-12-08)
+
+1.8.0: HTTPS for controllers with firmware 4.42.9 (GIGA) / 4.42.10 (Opta) and newer, which serve their API over HTTPS only.
+The server follows the controller to HTTPS by itself (nothing to change in the configuration), pins the controller's key
+(remembered on the first HTTPS connection, or set as `MYIO_TLS_PIN` / `tlsPin`), sends the password only after the key was
+checked, and never falls back to plain HTTP for a controller it once reached over HTTPS. `myio_servers` and `myio_info` show
+the fingerprint in use. Older firmware and the V3 stay on HTTP. Details: [HTTPS](#https-controller-firmware-4429).
 
 1.7.0: long command lists follow the controller's own limit - a request body holds at most 255 bytes on a Due 3.x and 1023 bytes on
 4.x, and a longer chain goes out in several requests, split at the `&` boundaries, in order (a Due up to 3.12.45 silently cut a
@@ -246,17 +252,38 @@ Environment variables (the Claude Desktop extension asks for them as *user confi
 
 | Variable | Meaning |
 |---|---|
-| `MYIO_BASE_URL` | controller URL, e.g. `http://192.168.1.178` (port 80 by default) |
+| `MYIO_BASE_URL` | controller URL, e.g. `http://192.168.1.178`. A controller with firmware 4.42.9+ is reached over HTTPS automatically (see [HTTPS](#https-controller-firmware-4429)) |
 | `MYIO_USERNAME` / `MYIO_PASSWORD` | HTTP Basic auth; the account's permission level limits what the tools can do |
 | `MYIO_NAME` | label used in replies (default: the host) |
 | `MYIO_SERVERS` | several controllers: JSON array `[{"name":"Ground floor","url":"http://192.168.1.178","username":"admin","password":"..."}, ...]` - overrides the three above; tools take `server: "<name>"` |
 | `MYIO_WRITE` | write level: `read` (read-only tools only; nothing can be changed), `state` (outputs, thermostat targets, usens, run flows / scripts, SG mode), `config` (default; also names, timers, scenes, structures, input/output configuration, thermostat sensor binding, Flow / script files, integration settings), `admin` (also users, permissions, system files, network, Cloud keys, restart / OTA) |
 | `MYIO_TOOLSETS` | tool groups to load (see Toolsets), default all |
 | `MYIO_HTTP_PORT` / `MYIO_HTTP_HOST` / `MYIO_HTTP_TOKEN` / `MYIO_STDIO` | optional Streamable HTTP transport (see above) |
+| `MYIO_TLS_PIN` | HTTPS: the controller's TLS key fingerprint (SHA-256, 64 hex digits; in `MYIO_SERVERS`: `"tlsPin"`). Optional - without it the key seen on the first HTTPS connection is remembered |
+| `MYIO_TLS_STATE` | file that remembers which controllers use HTTPS and their key, default `~/.myio-mcp/tls-state.json`; `off` = memory only |
 | `MYIO_TIMEOUT_MS` | HTTP timeout, default 10000 |
 | `MYIO_MIN_GAP_MS` | minimum pause between two requests to one controller, default 150 (a Due refuses request bursts) |
 | `MYIO_MODBUS_DISCOVERY` | `1` = also offer the Modbus bus discovery and the template collection (`myio_modbus_discover`, `myio_modbus_templates`; 4.x with an RS485 expander) |
 | `MYIO_INSECURE_PARSER` | `0` = strict Node HTTP parser (default lenient: the firmware writes its headers by hand) |
+
+### HTTPS (controller firmware 4.42.9+)
+
+From firmware 4.42.9 (GIGA) / 4.42.10 (Opta) a V4 controller serves its web interface and API over HTTPS only; port 80 just
+redirects. Each controller has its own key and a self-signed certificate, so the server does not check a certificate chain: it
+checks the **key** (its SHA-256 fingerprint, the same value the controller shows on its display's Diag page, in `info.json` as
+`tls_spki` and on the USB serial console with `?tls.`).
+
+- Nothing has to be changed: with `http://<address>` configured, the server notices the redirect, switches to HTTPS and remembers
+  the controller's key (trust on first use). The password is only sent once the key has been checked; the first contact with an
+  unknown controller is made without it.
+- To pin the key explicitly, set `MYIO_TLS_PIN` (or `"tlsPin"` in `MYIO_SERVERS`) to the fingerprint. `myio_servers` shows the
+  fingerprint in use and whether it was configured or trusted on first use.
+- A controller that was reached over HTTPS once is never contacted over plain HTTP again. If its key changes (factory reset,
+  replaced unit), requests fail with `TLS KEY MISMATCH` until you set the new fingerprint or remove the controller's entry from
+  the state file. To start over with a replaced or factory-reset controller, set the pin to `reset` for one start.
+- Remote access through a forwarded router port: forward the port to the controller's port **443** instead of 80. The configured
+  URL can stay; the server tries TLS on that port by itself.
+- Older firmware and the V3 (Due) stay on plain HTTP, as before.
 
 ### Claude Desktop
 

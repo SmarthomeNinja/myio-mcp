@@ -81,6 +81,7 @@ export function startMock(opts = {}) {
   const posts = [];   // a POST /info.json torzsek hossza (bajt) - a darabolas tesztjehez
   // [4.27] bemenet-esemenyek gyuruje (inev.json) + 1-Wire ujrakereses (ow_scan=1): a gombszimulacio is esemenyt ad, mint a vason
   const inevOk = !v3 && verGe(version, '4.27.0');
+  const pwsetOk = !v3 && verGe(version, '4.34.0');   // [4.34] a lapok a tarolt jelszot nem irjak ki: ures mezo + <kulcs>set
   const inev = { seq: 0, ring: [] };
   const pushInev = (id, e) => { inev.seq++; inev.ring.push({ n: inev.seq, id, e, at: Date.now() }); if (inev.ring.length > 16) inev.ring.shift(); };
   const rescanAdds = [], rescanDrops = [];   // teszt-horog: az ow_scan=1 utan megjeleno / eltuno szenzorok
@@ -639,7 +640,7 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
     // a Modbus sablon-gyujtemeny (CDN) helyben: opts.cdn = { 'index.json': {...}, '<id>.json': {...} } (MYIO_MODBUS_CDN=<url>/__cdn/modbus/)
     if (p.startsWith('/__cdn/modbus/')) { const f = opts.cdn?.[p.slice(14)]; if (f) json(f); else send(404, 'text/plain', '404'); return true; }
     const M = r4.mqtt;
-    if (p === '/mqtt') { if (v3 && version < '3.12.31') return false; send(200, 'text/html', page({ mq_en: M.en, mq_host: M.host, mq_port: M.port, mq_user: M.user, mq_pw: M.pw, mq_cid: M.cid, mq_base: M.base, mq_ret: M.ret, mq_qos: M.qos, mq_ha: M.ha, ...(v3 ? {} : { mq_eco: M.eco, mq_tls: M.tls, mq_tkey: M.tkey }), mq_chg: M.chg, mq_per: M.per, mq_pers: M.pers, mq_sub: M.sub, mq_cmd: M.cmd, mq_cslot: M.cslot, mq_dirty: M.dirty, mq_host_eff: 'mock', mq_state: M.state, mq_drop: 0, mq_cmdrx: 0, mq_subden: 0, mq_senrx: 0, ...(v3 ? {} : { mq_senq: 8, mqs_t: M.mqs_t, mqs_k: M.mqs_k, mqs_i: M.mqs_i }), mq_bip: '0.0.0.0' })); return true; }
+    if (p === '/mqtt') { if (v3 && version < '3.12.31') return false; send(200, 'text/html', page({ mq_en: M.en, mq_host: M.host, mq_port: M.port, mq_user: M.user, mq_pw: pwsetOk ? '' : M.pw, ...(pwsetOk ? { mq_pwset: M.pw ? 1 : 0 } : {}), mq_cid: M.cid, mq_base: M.base, mq_ret: M.ret, mq_qos: M.qos, mq_ha: M.ha, ...(v3 ? {} : { mq_eco: M.eco, mq_tls: M.tls, mq_tkey: M.tkey }), mq_chg: M.chg, mq_per: M.per, mq_pers: M.pers, mq_sub: M.sub, mq_cmd: M.cmd, mq_cslot: M.cslot, mq_dirty: M.dirty, mq_host_eff: 'mock', mq_state: M.state, mq_drop: 0, mq_cmdrx: 0, mq_subden: 0, mq_senrx: 0, ...(v3 ? {} : { mq_senq: 8, mqs_t: M.mqs_t, mqs_k: M.mqs_k, mqs_i: M.mqs_i }), mq_bip: '0.0.0.0' })); return true; }
     if (p === '/sg') { const G = r4.sg; send(200, 'text/html', page({ sg_en: G.en, sg_k1: G.k1, sg_k2: G.k2, sg_lim: G.lim, sg_mode: G.mode, sg_rem: 0, sg_prot: 0 })); return true; }
     if (v3) return false;
     const A = r4.al, I = r4.ai, L = r4.led, N = r4.net, K = r4.knx;
@@ -648,8 +649,11 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
     if (p === '/ai.json') { json({ en: I.en, feat: I.feat, wd: I.wd, wm: I.wm, wh: I.wh, pm: I.pm, pd: I.pd, nx: -1, zmax: 16, zones: I.zones }); return true; }
     if (p === '/ledstrip') { send(200, 'text/html', page({ led_en: L.en, led_mask: 0, led_progq: 32, led_pins: [32, 33, 30, 31, 28, 29, 26, 27], led_len: L.len, led_type: Array(8).fill(0), led_slot: Array(8).fill(255), led_act: Array(8).fill(0), led_pn: L.pn, led_pv: L.pv })); return true; }
     if (p === '/ledfx.json') { json({ ledfx: { q: 3, fx: [{ k: 'static' }, { k: 'wipe' }, { k: 'rainbow' }] } }); return true; }
-    if (p === '/network') { send(200, 'text/html', page({ net_sm: [7, 0, 1, 1, 3, 3, 3], net_host: N.host, net_dirty: 0, nwifi_mode: N.wm, neth_en: N.eth_en, neth_dhcp: N.eth_dhcp, neth_pri: 1, neth_ip: [192, 168, 1, 171], neth_mask: [255, 255, 255, 0], neth_gw: [192, 168, 1, 1], neth_dns: [192, 168, 1, 1], nsta_ssid: N.ssid, nsta_pw: N.pw, nsta_dhcp: N.dhcp, nsta_ip: [0, 0, 0, 0], nap_ssid: N.apSsid, nap_pw: N.apPw, nap_ch: N.ch, net_run_mode: N.wm, net_up: [0, 1, 0], net_addr: ['', '192.168.1.60', ''], net_link: 2, net_rssi: -63, net_mdns: N.host })); return true; }
-    if (p === '/shelly.json') { json({ shelly: { en: r4.shelly.en, token: r4.shelly.token, shq: 20, chq: 4, ...r4.shelly.dev } }); return true; }
+    if (p === '/network') { send(200, 'text/html', page({ net_sm: [7, 0, 1, 1, 3, 3, 3], net_host: N.host, net_dirty: 0, nwifi_mode: N.wm, neth_en: N.eth_en, neth_dhcp: N.eth_dhcp, neth_pri: 1, neth_ip: [192, 168, 1, 171], neth_mask: [255, 255, 255, 0], neth_gw: [192, 168, 1, 1], neth_dns: [192, 168, 1, 1], nsta_ssid: N.ssid, nsta_pw: pwsetOk ? '' : N.pw, ...(pwsetOk ? { nsta_pwset: N.pw ? 1 : 0 } : {}), nsta_dhcp: N.dhcp, nsta_ip: [0, 0, 0, 0], nap_ssid: N.apSsid, nap_pw: pwsetOk ? '' : N.apPw, ...(pwsetOk ? { nap_pwset: N.apPw ? 1 : 0 } : {}), nap_ch: N.ch, net_run_mode: N.wm, net_up: [0, 1, 0], net_addr: ['', '192.168.1.60', ''], net_link: 2, net_rssi: -63, net_mdns: N.host })); return true; }
+    if (p === '/shelly.json') {   // [4.37] pwset: van-e tarolt jelszo (a jelszo maga sosem megy ki)
+      const devs = verGe(version, '4.37.0') ? Object.fromEntries(Object.entries(r4.shelly.dev).map(([k, d]) => [k, { ...d, pwset: d.pw ? 1 : 0 }])) : r4.shelly.dev;
+      json({ shelly: { en: r4.shelly.en, token: r4.shelly.token, shq: 20, chq: 4, ...devs } }); return true;
+    }
     if (p === '/shellyscan.json') { json({ scan: { active: 0, next: 0, found: [{ ip: '192.168.1.140', gen: 2, model: 'SPSW', id: 'shellypro' }] } }); return true; }
     if (p === '/link.json') { json({ link: { en: 0, mlq: 8, rq: 10, senq: 20, usenq: 100, nosock: 0, srv: {}, links: {}, slinks: {} } }); return true; }
     if (p === '/cloud') { send(200, 'text/html', page({ cl_en: 0, cl_host: 'mqtt.myio.hu', cl_port: 8883, cl_pw: 'cloudpw', cl_tkey: 'TK', cl_state: 0, cl_devid: 'MOCK', cl_bip: '0.0.0.0', cl_pairwin: 0, cl_lpq: 8, cl_lpu: 1, cl_kused: [1, 0, 0, 0, 0, 0, 0, 0], cl_kslot: [2, 0, 0, 0, 0, 0, 0, 0], cl_krev: [0, 0, 0, 0, 0, 0, 0, 0], cl_kpend: [0, 0, 0, 0, 0, 0, 0, 0], cl_klab: ['Péter telefon', '', '', '', '', '', '', ''], cl_kptok: ['SECRETTOK', '', '', '', '', '', '', ''] })); return true; }

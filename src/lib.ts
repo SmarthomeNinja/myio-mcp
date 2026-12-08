@@ -7,6 +7,8 @@ export type { BuildOptions } from './server.js';
 export { MyIOClient, MyIOError, POST_BODY_MAX, POST_BODY_MAX_DUE, splitBody } from './api.js';
 export type { HttpResult, RawResult, RequestOpts, ServerConfig, Transport } from './transport.js';
 export { HttpTransport } from './http_transport.js';
+export { DeviceHttp, FileTlsStore, MemoryTlsStore, TlsPinError, formatPin, normalizePin, spkiSha256 } from './tls_pin.js';
+export type { DeviceHttpOptions, DeviceResponse, TlsEntry, TlsStore } from './tls_pin.js';
 export { buildRegistry, registryOf, parseServerConfigs, slugOf } from './servers.js';
 export type { Registry } from './servers.js';
 export { parseToolsets, TOOLSETS, TOOLSET_INFO } from './toolsets.js';

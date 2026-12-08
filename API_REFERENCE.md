@@ -17,18 +17,23 @@ vezérlőhöz. API-szint: `info.json` → `"api": 3`.
 
 | Csatorna | Port | Mire való |
 |---|---|---|
-| **HTTP** | 80 | Web UI, JSON-lekérdezések, `command:` vezérlés, fájl fel-/letöltés, Shelly-webhook |
-| **App-socket** (nyers TCP, soronkénti protokoll) | 843 | Mobilalkalmazás: tömör állapot-sorok + ugyanazok a JSON-ok HTTP-fejléc nélkül |
+| **HTTPS** **[4.42.9+, V4]** | 443 | Web UI, JSON-lekérdezések, `command:` vezérlés, fájl fel-/letöltés — TLS, kulcs-pinnel (2.3) |
+| **HTTP** | 80 | Web UI, JSON-lekérdezések, `command:` vezérlés, fájl fel-/letöltés, Shelly-webhook. **[4.42.9+, V4]:** csak `301` → HTTPS + Shelly-webhook |
+| **App-socket** (nyers TCP, soronkénti protokoll) **[−4.42.9 V4-en]** | 843 | Mobilalkalmazás: tömör állapot-sorok + ugyanazok a JSON-ok HTTP-fejléc nélkül. V4-en a 4.42.9-től megszűnt (a DUE-n marad) |
 | **Soros port** (USB / kijelző-UART) | 115200 | `?parancs.` / `!parancs.` keretezés; admin-szintű |
 | **UDP broadcast** (kimenő) | 17000 | Relé-állapot hirdetés a helyi hálózatra |
 
 Fontos alapok:
 
-- **Nincs TLS** — csak helyi hálózatra tervezve.
-- HTTP/1.1, minden válasz `Connection: close`. **Ne** használj keep-alive-ot.
+- **TLS:** a V4 (GIGA/Opta) a 4.42.9-től csak HTTPS-en (443) szolgál ki, lásd 2.3. A 3.12 (DUE) és a régebbi 4.x
+  firmware-ben nincs TLS — ott csak helyi hálózatra tervezve.
+- HTTP/1.1. A válasz után a vezérlő alapesetben bontja a kapcsolatot (a törzs végét a zárás jelzi). **4.42.13-tól** a
+  GIGA LAN-portján (HTTPS) a kapcsolat nyitva maradhat a következő kérésre — a szabályok: 2.3, 7. pont. Más firmware-en /
+  más úton ne számíts keep-alive-ra; aki biztosan a régi viselkedést akarja, küldjön `Connection: close`-t.
 - A vezérlőnek kevés párhuzamos socketje van (3 HTTP listen-socket). Kliensből **egyszerre
   legfeljebb 1-2 kérést** futtass, a pollozást ne vidd 1 s alá.
-- Minden mérési érték **×10 fixpontos egész** (21,5 °C → `215`), kivéve ahol jelezzük.
+- A mérési értékek **fixpontos egészek**: a hőmérők JSON-beli `temp` mezője **×100** (21,5 °C → `2150`),
+  a termosztát-küszöbök, a pára és az univerzális szenzor **×10** (21,5 °C → `215`); a többinél (SDM, PCA-szint) ott jelezzük.
 - A JSON-válaszok **jogosultság-szűrtek**: amihez a bejelentkezett felhasználónak nincs joga,
   az a kulcs **meg sem jelenik**. Kliens sose számítson fix kulcskészletre.
 
@@ -71,7 +76,7 @@ a konfigurációs parancsok editor/admin szintet kérnek.
 Elemenkénti jog: Read/Write bitek (kapcsolóknál Hit/Press). Jog nélküli elem a JSON-ból kimarad,
 a rá adott parancs csendben elutasítódik.
 
-### 2.2 App-socket (port 843)
+### 2.2 App-socket (port 843) **[−4.42.9 V4-en: megszűnt; DUE: marad]**
 
 1. TCP-kapcsolat nyitása után **első sorként** a `base64(felhasznalo:jelszo)` stringet kell küldeni.
    (Egyetlen `.` első sorként = ping, a szerver bont.)
@@ -79,6 +84,71 @@ a rá adott parancs csendben elutasítódik.
 3. A kapcsolat végét a szerver `.` (normál) vagy `!` (riasztás aktív) sorral jelzi.
 4. **[3.12.28 / 4.16.1+]** A bejelentkezés-fék (ld. 2.1) itt is él, közös IP-nkénti számlálóval: zár alatt az
    első sort a szerver nem ellenőrzi, a kapcsolat parancsválasz nélkül `.`-tal zárul (mint rossz jelszónál).
+
+### 2.3 HTTPS és kulcs-pin **[4.42.9+, GIGA/Opta]**
+
+A 4.42.9-es V4-firmware-től a teljes web-UI és API **csak a 443-as porton, TLS-en** érhető el. A 3.12 (DUE) és a
+régebbi 4.x firmware változatlanul sima HTTP-t beszél a 80-on — a kliens az `info.json` `https` mezőjéből
+(vagy a 80-as 301-ből) ismeri fel, melyikkel beszél.
+
+- **Protokoll:** csak TLS 1.2; ECDHE-ECDSA + AEAD: `0xC02B` AES-128-GCM (szerver-preferencia), `0xCCA9`
+  ChaCha20-Poly1305, `0xC02C` AES-256-GCM; görbe x25519 / P-256; újratárgyalás tiltva; session-ID-folytatás
+  (rövid kézfogás). TLS 1.0/1.1/1.3, RSA-kulcscsere, CBC: elutasítva. Kézfogás-korlát: teljes kézfogás 4/s (puffer 8),
+  fogadás 20/s; W5500-LAN-on 3 párhuzamos 443-as kapcsolat várakozhat.
+- **Tanúsítvány:** a vezérlő saját P-256 kulcsával **önaláírt** (nem PKI-s). SAN = `<DHCP-név>.local`
+  [+ `<host>.local`] + `myio.local` + annak az interfésznek az IP-je, amelyen a kérés jött (LAN / WiFi-STA / AP
+  külön tanúsítvány). Érvényesség: determinisztikus 365 napos időszakok 2026-01-01-től, egyenként 397 napig
+  érvényesek (32 nap átfedés); óra nélkül a build-dátum időszaka. A tanúsítvány cserélődhet, **a kulcs nem**.
+- **Kulcs-pin = `SHA-256(SubjectPublicKeyInfo)`**, 64 hex-jegy (curl-alakban `sha256//<base64>`). A natív
+  kliensek ezt ellenőrzik (a hosztnév/CA-lánc helyett). Források, a megbízhatóság sorrendjében:
+  USB-soros `?tls.` · GIGA-kijelző Diag „TLS kulcs” (első 32 jegy) · felhő: retained `myioc/<devId>/tls` =
+  `{"v":1,"port":443,"spki":"<hex>","exp":<Unix>}` (a hitelesített eszköz-csatornán) · `info.json` `tls_spki`
+  (ez ugyanazon a — még nem igazolt — kapcsolaton jön, csak az első kapcsolat utáni összevetésre jó).
+- **Kliens-recept** (így működik a myIO app, a Homey-app 2.3.0, a matterbridge-myio 0.2.0 és a myio-mcp 1.8.0):
+  1. *Séma-felismerés jelszó nélkül:* ismeretlen vezérlőnél az első kérés **hitelesítés nélkül** menjen a 80-as portra
+     (pl. `GET /info.json`). `301` + `Location: https://…` = HTTPS-es firmware; bármi más válasz (`401`) = régi
+     firmware / V3, marad a http. Így a jelszó nem megy ki nyíltan egy HTTPS-es vezérlő felé.
+  2. *Kulcs-ellenőrzés a kérés ELŐTT:* a TLS-kézfogás után, mielőtt bármit küldene, a kliens számolja ki a kapott
+     tanúsítvány pinjét, és vesse össze az ismerttel. A CA-lánc és a hosztnév ellenőrzése itt értelmetlen (önaláírt);
+     a hitelességet a pin adja. (Node: saját `tls.connect` + `http.request({createConnection})` — a
+     `checkServerIdentity` önaláírt tanúsítványnál nem fut le; Dart: `HttpClient.connectionFactory` +
+     `SecureSocket.peerCertificate`; Python: `ssl` + `getpeercert(binary_form=True)`.)
+  3. *Pin-forrás:* igazolt (felhő `/tls`, USB, kijelző – kézzel megadva) > az első kapcsolat kulcsa (TOFU: a
+     felhasználónak „nem igazolt”-ként, az ujjlenyomattal együtt megmutatva).
+  4. *Ragadós:* egyszer HTTPS → mindig HTTPS, nincs visszaesés http-re. Pin-eltérésnél a kliens **ne küldjön semmit**,
+     és jelezzen; feloldás csak a felhasználó kifejezett lépésére (új ujjlenyomat vagy a régi „elfelejtése”).
+  5. *Firmware-frissítés menet közben:* http-üzemben kapott https-`301`-re a kliens álljon át, és a kérést HTTPS-en
+     ismételje meg (a 80-as port a kérést nem hajtotta végre).
+  6. *Port-továbbítás:* a 80-as port `Location`-je távolról nem használható (helyi cím) → a routeren a cél a 443 legyen;
+     a kliens a beállított (nem 80-as) porton próbáljon TLS-t, ha a sima HTTP-re nem jön értelmes válasz.
+  7. *Kapcsolat-újrahasználat és munkamenet-folytatás:*
+     - **4.42.13-tól, a GIGA LAN-portján:** hitelesített HTTP/1.1 `GET` után – ha a kérésben nincs `Connection: close` –
+       a vezérlő nyitva hagyja a kapcsolatot (`Connection: keep-alive`; a törzs `Transfer-Encoding: chunked`, vagy
+       `Content-Length` szerinti). A következő kérés kézfogás nélkül megy (pl. `info.json` ~10 ms a ~95 ms helyett).
+       A vezérlő **egyszerre egy** TLS-munkamenetet tart: a nyitva hagyott kapcsolatot **4,5 s tétlenség után** vagy
+       **új bejövő kapcsolat érkezésekor** bontja. Ha a kérésed épp egy ilyen bontással keresztezi egymást (a
+       kapcsolat válasz nélkül zárul), ismételd meg új kapcsolaton – a szokásos HTTP-kliensek a már lezárt kapcsolatot
+       maguktól eldobják. A válasz után zár, mint eddig: `Connection: close` kérésre, nem-`GET` kérésnél, 204 / 304-nél,
+       hibaválasznál (4xx / 5xx), valamint az Optán és a WiFi-interfészen.
+     - **Ahol nincs kapcsolat-újrahasználat** (Opta, WiFi, 4.42.9–4.42.12, vagy `Connection: close`-zal): a sűrűn lekérdező
+       kliens tegye el és adja vissza a TLS-munkamenetet (session-ID): a rövid kézfogás a GIGA-n ~12 ms a teljes
+       ~54 ms helyett (LAN, kliens-oldalon mérve), és a vezérlőt is kíméli.
+  ```bash
+  curl -k --pinnedpubkey 'sha256//<a pin base64-ben, ?tls.>' -u admin:JELSZÓ https://192.168.1.170/info.json
+  ```
+  (A `-k` csak a CA-lánc hiányát engedi el; a `--pinnedpubkey` a kulcsot igenis ellenőrzi — rossz pin: curl exit 90.)
+- **80-as port (4.42.9+):** minden kérésre `301 Moved Permanently`, `Location: https://<host>/<út>`
+  (`Cache-Control: no-store`). A `<host>` a `Host` fejléc, ha helyi cél (IP / `.local` / pont nélküli név,
+  `:port` levágva), különben az interfész IP-je. A 80-as kérést a vezérlő **nem hitelesíti**: a bejövő
+  `Authorization` fejlécet nem nézi, nem számol bejelentkezés-féket, nem naplózza — régi kliens, amely
+  sima HTTP-n jelszót küld, azt nyíltan küldi el (frissítsd a klienst). **Kivétel:** `GET /shellyhook?…`
+  változatlanul a 80-on fut (8. fejezet). WiFi-n a 80-at egy socket nélküli (nyers lwIP) figyelő szolgálja ki.
+- **TLS-indítási hiba** (nincs memória / hardveres véletlenszám / kulcs): **éles** firmware-ben a vezérlő
+  webes felülete és API-ja **elérhetetlen** (sima HTTP nincs); fejlesztői buildben sima HTTP a 80-on. Az ok:
+  soros napló, eseménynapló `System,TLS-FAIL,<röviden>,<ok>`, `?tls.`, GIGA-kijelző Diag „TLS kulcs: HIBA: …”.
+- **Soros (USB):** `?tls.` — pin (hex + curl-alak), időszak, interfészenkénti tanúsítványok, kézfogás-statisztika,
+  a 80-as átirányító számlálói (kulcsot soha nem ír ki). Fejlesztői build: `?http1.` / `?http0.` a LAN 80-as
+  portján a következő újraindításig visszaadja / elveszi a sima HTTP-t (csak USB-n; éles firmware-ben nincs).
 
 ## 3. Elem-azonosítók (ID-térkép)
 
@@ -261,10 +331,21 @@ futtatás a következő körben — tiltott programon is, ha a fordítása jó),
 
 Slotok: `sav_all=<slot>` (vagy `sav_r/sav_p/sav_gr/sav_pr/sav_sw/sav_gl/sav_f/sav_eman`,
 továbbá `sav_net`/`lo_net` **[4.x]**), `lo_all=<slot>` (ill. `lo_*`), `new_slot=1`,
-`del_slot=<n>`, `bootUpSlot=<n>`.
+`del_slot=<n>`, `bootUpSlot=<n>`, név: `slo_descr*<n>=<név>` (≤ 20 karakter). A `sav_all` és a `lo_all` az aktív
+slotot is átállítja, a részenkénti `sav_*` nem. A betöltés csak azt írja felül, ami a slotban van. Lekérdezés:
+**[4.30.6/3.12.48]** `slots.json` (aktív, indító, nevek).
+
+Indító slot és a `BUS` kulcs: a `bootUpSlot=<n>` azonnal az EEPROM-ba írja az indító slotot (mentés nem kell), a
+slot fájljait nem módosítja. Az általános beállítások mentése (`sav_gl`, `sav_all`) az éppen érvényes indító slot
+számát a `slot_<n>/globals.xml` `BUS` attribútumába is kiírja, a betöltésük (`lo_gl`, `lo_all`, és az induláskori
+betöltés is) pedig ezt az értéket visszaírja indító slotnak. Az indító slot így a betöltött slottal együtt vált: ha
+pl. a „Hűtés” slot `BUS`-a a saját száma, a betöltése után újraindításkor is a Hűtés indul, egy `BUS=0`-s slot
+betöltése pedig a 0-st teszi indítóvá. Ha egy slotot tartósan indítónak szánsz: töltsd be (`lo_all=<n>`), majd
+`bootUpSlot=<n>`, végül `sav_gl=<n>` — különben a slotban tárolt régi `BUS` a következő betöltéskor (az induláskorit
+is beleértve) felülírja a beállítást.
 
 Felhasználók: `new_userSlot=1`, `del_userSlot=<n>`, `userName*<slot>=<név>`,
-`pwd*<slot>=<base64(user:pass)>`, `rights*<slot>=admin|editor|user`,
+`pwd*<slot>=<base64(user:pass)>` (**[4.42.2+]** a jelszó – a `:` utáni rész – legalább 8 karakter, különben nem menti, üzenet: `M77`), `rights*<slot>=admin|editor|user`,
 `permissionsUser=<slot>` után `rReadPermission=<id>`, `rWritePermission=<id>`,
 `pRead/pWritePermission`, `swHit/swPressPermission`, `fRead/fWritePermission`
 (**billenők**: mindegyik az adott elem jogát *invertálja*; index 1-alapú, PCA 1 = 2001,
@@ -278,6 +359,23 @@ Hálózat **[4.x]**: `n_host=<név>`, `n_eth_pri=<0|1>`, `n_wifi_mode=<0|1|2>` (
 `n_sta_ssid`, `n_sta_pw`, `n_ap_ssid`, `n_ap_pw`, `n_ap_ch`, majd `NetApply=1`
 (azonnali alkalmazás) és/vagy `NetSave=1` (mentés). A socket-kímélő kapcsolók
 (`n_svc_app`, `n_svc_mdns`) szintén **[4.x]**.
+A szerviz-AP kapcsoló (`n_svc_ap`, billenő; állapota a `/network` var-blokkjában `nsvc_ap`) **[4.18]** Optán,
+**[4.30.9+]** GIGA-n is: WiFi KI módban LAN-link nélkül (kb. 10 mp) a vezérlő a beállított AP-t nyitja
+(`n_ap_ssid`/`n_ap_pw`, 192.168.3.1). GIGA **[4.30.9+]**: kábel nélkül a felhő/NTP/DNS a kliens-kapcsolaton (STA)
+megy; DHCP-tartalék fix címen, ha a fix gateway nem felel, a vezérlő magától új DHCP-t kér (eseménynapló
+`System,ETH-REINIT,cause=8`).
+Üzembe helyezés kijelző nélkül **[4.41+]** (GIGA, Opta; mind **érték**-szemantikájú, nem billenő):
+`n_sta_ipm=<0|1>` = a kliens (STA) IP-kiosztása (0 = DHCP, 1 = fix IP az `n_sta_ip*i` / `n_sta_mask*i` / `n_sta_gw*i` /
+`n_sta_dns*i` oktettekből; a régi `n_sta_dhcp` billenő megmaradt). Fix címnél, ha az átjáró kb. 12 mp alatt nem felel
+ARP-ra, a vezérlő abban a futásban DHCP-vel csatlakozik újra (eseménynapló `System,StaStatic,fallback-dhcp`), a mentett
+beállítás nem változik. `n_beacon=<0|1>` = IP-jeladó: indulás és címváltás után 15 percig (admin-jelszó nélkül
+folyamatosan) `myIO_<IP>_<név>` nevű, nem csatlakoztatható WiFi-hálózat jelzi a vezérlő címét (eseménynapló
+`System,Beacon,on|off|fail`). `n_mdns_lw=<0|1>` = socket nélküli mDNS-válaszoló a WiFi-n (Optán a LAN-on is): a vezérlő a
+`myio-<név>.local` (és a külön megadott `<host>.local`) névre felel. A `/network` var-blokkjában: `nsta_ipm`, `nbeacon`,
+`net_beacon` (a most sugárzott név, üres = nem sugároz), `nmdns_lw`, `net_mdnslw` (a válaszolt név `.local` nélkül, üres =
+nem fut), `net_dhcpname` (a routernek küldött DHCP-név, `myio-<név>`). A `net.jsn` új kulcsai: `beacon`, `mdns_lw`.
+A STA energiatakarékos módját a vezérlő kikapcsolja (kisebb késleltetés). Soros `?radio.`: `staDhcp= staFb= dhcpName= pm=
+mdns=<be>/<fut> q= a= ann= beacon=<be>/<fut>`.
 
 A Due-n **[3.12.6+]** ugyanez a két socket-kímélő kapcsoló `AppServer=1` /
 `Mdns=1` néven megy (billenő logika, admin szint — a Beállítások oldal Haladó
@@ -323,6 +421,7 @@ a `description` (név) mezőket is beleteszi — nevekre elég egyszer, indulás
 | `groups.json`, `prot.json`, `joiner.json` | Csoportok / védelem-párok / csatoló-párok |
 | `sensor.json` / `d_sensor.json` | Hőmérők, páraszenzorok, fogyasztás, SDM |
 | `info.json` | Eszköz-azonosítás (ld. 5.2) |
+| `slots.json` | **[4.30.6/3.12.48]** Slotok: aktív és indító slot, a slotok neve, a bejelentkezett fiók user-slotja (csak admin/editor; ld. 5.1) |
 | `usensor.json` | **[4.x]** Univerzális szenzorok + DewPoint-kimenet (nem user-szint) |
 | `shelly.json`, `shellyscan.json` | **[4.x]** Shelly-nyilvántartás / -keresés (nem user-szint) |
 | `link.json`, `linkscan.json` | **[4.2+]** myIO Link nyilvántartás / keresés (nem user-szint) |
@@ -357,8 +456,10 @@ a `description` (név) mezőket is beleteszi — nevekre elég egyszer, indulás
 
 **protection / joiner** — `{"0":{"element0":<ID>,"element1":<ID>},...}` párok.
 
-**sensors** — vegyes lista: hőmérők (`id` = EEPROM-ID, `temp` ×10), páraszenzorok
-(`id` = 101+, `hum`), impulzus-mérő (`id`:200, `imp`), SDM (`id`:201–206, `act`).
+**sensors** — vegyes lista: hőmérők (`id` = EEPROM-ID, `temp` **×100**, pl. `2612` = 26,12 °C;
+a −5500…12500 tartományon kívüli érték, pl. `12700` / `-12700`, hibajel), páraszenzorok
+(`id` = 101+, `hum` ×10), impulzus-mérő (`id`:200, `imp`), SDM (`id`:201–206, `act`).
+A termosztát-küszöbök (`sensorON`/`sensorOFF`) ezzel szemben ×10-esek: a 21,5 °C-os küszöb `215`.
 
 **inputs** **[4.3.12+ / 3.12.7+]** — a fizikai bemenetek (nyomógombok/kapcsolók)
 pillanatnyi állapota: `{"0":{"id":1,"state":0},...}`. **CSAK a `sens_IO.json`-család
@@ -384,6 +485,14 @@ gombszimuláció (`s_hit` / `s_press` / `s_release`) és a kijelző bemenet-pró
 bemenet nem. Szűrés: a kapcsoló- (`S`) jogosultság — jog nélküli bemenet eseménye ki sem megy (a sorszám attól
 még lép). Minden jog-szint kérheti, felhőn át is (10/C).
 
+**slots** **[4.30.6/3.12.48]** — a mentés-helyek (`slots.json`), külső kliensnek (pl. a myIO Stúdió „Mentés / betöltés”
+menüjének): `{"slots":{"act":0,"boot":0,"me":0,"list":[{"n":0,"d":"alap"},{"n":3,"d":"Nyár"}]}}`. `act` = az aktív
+slot (ide mentenek a beállító oldalak mentés-gombjai; a `lo_all` és a `sav_all` átállítja), `boot` = az indító slot
+(ezt tölti be a vezérlő újrainduláskor), `me` = a bejelentkezett fiók user-slotja (`0` = a fő admin, aki minden elemet
+lát — nála a `protection` szekció teljes), `list` = a létező slotok (`slot_<n>` mappák) a nevükkel (`slo_desc.xml`; üres =
+nincs neve). Csak admin és editor kérheti (más jognál 404); felhőn át nem. Régebbi firmware-en a végpont nincs (404):
+ott a slotok létezése a fájlkezelő listájából (`fm.json?dir=/`) látszik, a nevük és az aktív / indító slot nem.
+
 ### 5.2 `info.json`
 
 ```json
@@ -397,6 +506,8 @@ Eszköz-felderítésre és képesség-ellenőrzésre való: a kliens innen tudja
 darabszámokat (`RQ`, `PCAQ`, …), a verziót és az API-szintet. A myIO-eszközök hálózati
 keresése = `GET /info.json` végigpróbálása a /24 tartományon. A `bootloader`, `rdp`,
 `rollback` (és az `m4*` diag-) mezők **[4.x]** — a kliens itt se számítson fix kulcskészletre.
+**[4.42.9+]** `"https":443` (0 = nincs HTTPS, pl. TLS-indítási hiba), `"tls_spki":"<64 hex>"` (kulcs-pin, 2.3),
+`"tls_exp":<Unix>` (az aktuális tanúsítvány lejárata). Régebbi fw-n a mezők hiányoznak.
 
 **Talált I2C-bővítők [4.3.12+]:** `"pca_online":[0,1]`, `"pcf_online":[]`,
 `"inp_online":[[0,1],[]]` — a boot-kori I2C-scan által MEGTALÁLT bővítők indexei.
@@ -520,9 +631,13 @@ Minden ebben a fejezetben: **editor/admin** szint — KIVÉVE a `users/` fát (l
 - A statikus és a PUT-útvonalat a firmware **nem URL-dekódolja** → fájl- és mappanév csak
   ASCII-biztos karakterekből álljon (`A–Z a–z 0–9 . _ -`).
 - `PUT /<útvonal>` (vagy `/~q/`, `/~sd/`) — fájl-feltöltés, `Content-Length` kötelező.
-  Válasz: `200 … OK <byteszám>` vagy `500 … ERR rx=<fogadott bájt>` (betelt tároló, nem
-  létező mappa). Az írás **nem atomikus** (előbb töröl, aztán ír), és a PUT **nem hoz létre
-  mappát** — előbb `fm_mkdir` szintenként.
+  Válasz: `200 … OK <byteszám>`. Hiba **[4.42.8+]**: `507 … ERR write rx=<fogadott>` (írási hiba /
+  betelt kötet), `503 … ERR nocard rx=` (nincs SD-kártya / nem csatolt kötet), `400 … ERR incomplete rx=`
+  (a törzs nem érkezett meg), `500 … ERR open rx=` (a fájl nem nyitható). Hibánál a csonka fájl
+  **törlődik**, és a firmware a törzs maradékát végigolvassa (a kliens szabályos választ kap). Régebbi
+  firmware és a Due: `500 … ERR rx=<fogadott bájt>`, a csonka fájl megmaradhat. A válasz-törzs mindig
+  `OK`/`ERR`-rel kezdődik. Az írás **nem atomikus** (előbb töröl, aztán ír). Mappák: a 4.x a hiányzó
+  köztes mappát **létrehozza** (QSPI és SD is, mérve 4.42.8-on); a Due-n előbb `fm_mkdir` szintenként.
 - Fájlkezelő műveletek (a paraméterek URL-kódolhatók, a firmware dekódolja; `vol=q` belső
   flash **[4.x]**, `vol=s` SD-kártya):
   - `GET /fm.json?vol=&dir=/út` → `{"path":"/út","total":KiB,"free":KiB,"entries":[{"n":"név",
@@ -543,9 +658,13 @@ Minden ebben a fejezetben: **editor/admin** szint — KIVÉVE a `users/` fát (l
   indítása (`sd` = konfig, `sdweb` = konfig + htm/js webfák, `adopt` = idegen
   kártya örökbefogadása: mirror.tag írása) és állapot-lekérdezés (op nélkül csak
   státusz). Válasz: `{"run":0|1,"phase":n,"web":0|1,"copied":n,"deleted":n,
-  "bytes":n,"card":0|1,"tagged":0|1,"cur":"útvonal"}`. A tükör csak egészséges
+  "bytes":n,"card":0|1,"tagged":0|1,"own":0|1,"owner":"serial","cur":"útvonal"}`
+  (`own`/`owner` **[4.30.7]**: a `mirror.tag` gazdája ez az eszköz-e, ill. a gazda
+  sorozatszáma; ismeretlen formátumú tagnál `"?"`). A tükör csak egészséges
   (`qhealth=1`) és provisionalt QSPI-ról fut; tag nélküli, configot hordozó
-  kártyához védelemből nem nyúl.
+  kártyához védelemből nem nyúl, és **[4.30.7]** más eszköz tagjével jelölt kártyára
+  sem ír magától (`adopt` a saját sorozatszámra írja át a tagot). A bootkori
+  SD→QSPI visszaállítás (szűz QSPI) ettől független.
 - `GET /forcefm` — mindig a firmware-be égetett (flash-beli) recovery-fájlkezelőt
   adja, a tárolón lévő `js/fm.js` meglététől függetlenül (üres/sérült
   tárolónál is használható a web-UI feltöltésére). **[4.x]**: a `GET /fm?rec=1`
@@ -568,6 +687,18 @@ Minden ebben a fejezetben: **editor/admin** szint — KIVÉVE a `users/` fát (l
 - **OTA** **[4.x]**: 1) `PUT /MYIO_UPD.BIN` (kombinált csomag), 2) `GET /command:OtaCheck=1` →
   az eszköz újraindul és frissít, hiba esetén automatikusan visszaáll.
   `GET /command:RestorePrevious=1` = kézi visszaállás.
+- **OTA – letöltési sáv** **[4.42.10+, GIGA/Opta]**: a belső tároló (QSPI) új felosztása: OTA-partíció (P2) 3 MB +
+  egy 2 MB-os, fájlrendszer nélküli **letöltési sáv**. A `PUT /MYIO_UPD.BIN` és `PUT /MYIO_NEW.BIN` (QSPI-útvonal,
+  `~sd/` előtag NÉLKÜL) ide kerül, nem a `/user` kötetre: a fájlkezelőben nem jelenik meg, a `/user` telítettsége nem
+  akadályozza, és ~8× gyorsabb (Opta LAN-on 1,2 MB ~22 s; korábban ~140 s). A kliens oldalán semmi nem változik
+  (ugyanaz az URL és válasz). Korlát: 1 984 KB (fölötte `507 ERR write`, a törzs végigolvasva). A feldolgozás eredménye
+  a sáv állapota (`?ota.`: „feldolgozva” / „HIBÁS”); a régi `MYIO_OK.BIN` / `MYIO_BAD.BIN` / `MYIO_UPD.OK` / `.BAD`
+  másolat a `/user`-en megszűnik. A `~sd/` útvonal (GIGA, fizikai SD) változatlan.
+  **Egyszeri átrendezés:** a 4.42.10 az első olyan induláskor, amikor nincs függőben lévő frissítés, átírja a
+  felosztást (a felhasználói fájlok, a beállítások és a fiókok nem mozdulnak; a P2 újraformázódik). Ára: ennél az egy
+  frissítésnél a GIGA-n nincs visszaállítási kép (`RestorePrevious`), a következő frissítéstől újra van. Az átrendezés
+  áramszünet ellen védett (a felosztás-táblát induláskor helyreállítja). Az eredmény a `System,BOOT,…` eseménysorban:
+  `QSPI-LAYOUT=1` (kész) vagy negatív hibakód.
 - **OTA (Due)** **[3.12+]**: 1) `PUT /~sd/MYIO_NEW.BIN` (az SD gyökerébe), 2) `GET /command:OtaCheck=1`
   (admin; soros párja `!ota check.`). A csomag eszközre szól: a chip-ID-hez kötött, titkosított,
   HMAC-cel aláírt (64 B fejléc `MYIO`, formátum 1 — a GIGA-csomag 2/3); a fleet-eszköz készíti,
@@ -603,6 +734,41 @@ szűkítés nem vonatkozik. A Due-n (3.12+) a fájlkezelő-végpontok megvannak 
 de CSAK editor/admin joggal — a user-szintű `users/` kivétel ott nincs, ezért a dash-export
 user-fiókkal a Due-n nem elérhető (az app verzió szerint kapuzza).
 
+### 6.2 Heti ütemezés (időzítő): `timer.csv`
+
+Az Időzítő oldal (`/timer`) bejegyzései a `timer.csv` fájlban vannak; `GET /timer.csv` (néhány száz bájt, a
+vezérlőnek nem kell átalakítania). Ugyanezeket az adatokat a `/timer` oldal JS-tömbökként is kiadja (`timerId`,
+`timerMonth`, `timerDay`, `timerHour`, `timerMinute`, `timerDays`, `timerEvent`, `timerEventParam`,
+`timerSunrise`, `timerSunset`), a bejegyzések nevével együtt (`relay_description`, `PCA_description`,
+`group_description`, `slot_description`) — böngészőből ez a legegyszerűbb forrás.
+
+A fájl **oszlopos**: minden sor EGY mező, vesszővel elválasztva az összes bejegyzésre, azonos sorrendben
+(az *i*-edik bejegyzés = minden sor *i*-edik értéke). Üres ütemezésnél a fájl hiányozhat (404).
+
+**Óraugrás [4.42.3+, GIGA/Opta]:** a vezérlő percváltáskor értékel (`TimerTick`, `_Timer.ino`; Flow: az idő- és nap-indítók). Ha
+az óra ELŐRE ugrik 2–11 percet (NTP-igazítás, kézi óraállítás), a kimaradt percek eseményei sorban, pótlólag lefutnak
+(`System,TimerCatchUp,<n>` – mindig naplózva); kis VISSZAugrásnál semmi nem fut kétszer; nagyobb ugrásnál (nyári / téli idő,
+órák) nincs pótlás, de a következő esemény újraszámolódik (4.42.2-ig ilyenkor a „következő esemény” beragadt, és másnapig egyik
+időzítő sem futott). A vezérlő órája a 4.42.3-tól a fő órajelről (mbed::Timer) jár, nem a `millis()`-ről (az Optán az ~3,5 %-ot
+késett). Soros `?time.`: a pótolt percek és a nagy ugrások száma.
+
+| Sor | Mező | Értékek |
+|---|---|---|
+| 1 | azonosító | a bejegyzés belső sorszáma (a lista sorrendje ettől független) |
+| 2 | hónap | 1–12; `80` = „-”, `90` = „mind” (mindkettő: bármelyik hónap) |
+| 3 | nap | 1–31; `80` / `90` = bármelyik nap (csak akkor számít, ha a hét napjai = 0) |
+| 4 | óra | 0–23; `80` = „-”, `90` = „mind”: ≥ 80 = minden órában |
+| 5 | perc | 0–59; `80` = „-”: a megfelelő órában minden percben újra lefut |
+| 6 | a hét napjai | bitmaszk: `64` hétfő, `32` kedd, `16` szerda, `8` csütörtök, `4` péntek, `2` szombat, `1` vasárnap; `0` = nincs heti szűrő, ilyenkor a hónap + nap dönt |
+| 7 | esemény | `0` nincs · `2`/`3` relé BE/KI · `6`/`7` csoport BE/KI · `15`/`16` kimenet (PCA) BE/KI · `4`/`5` FET BE/KI (régi hw) · `1` slot betöltése (minden) · `8` általános · `9` szabályzó · `10` kapcsolók · `11` csoportok · `12` relék · `13` védelem · `14` kimenetek · `17` E.Menedzser (slot-részbetöltés) · `18` SG-Ready mód **[3.12.9+ / 4.4.2+]** |
+| 8 | paraméter | relé: 1–64; csoport: 1–20 (a firmware +500-zal érti); PCA: a csatorna sorszáma 1-től (1 = a 2001-es elem); slot: a slot száma (mint a `lo_all=<slot>`-ban); SG-Ready: 1–4; `80` = nincs megadva → a bejegyzés nem fut |
+| 9 | napkelte | `0` nincs; `1` napkeltekor (**[4.3.8+]**: + eltolással); `2` **[4.3.8+]** napkelte ELŐTT |
+| 10 | napnyugta | mint a napkelte; nap-módban az óra/perc mező az eltolás (a `80`/`90` = 0 perc) |
+
+Példa: `relay_description[3]` = „konyha lámpa”, és egy bejegyzés oszlopa `…,90,90,6,30,124,2,3,0,0` (azonosító
+után hónap = mind, nap = mind, 6:30, hétfő–péntek = 64+32+16+8+4 = 124, esemény 2 = relé BE, paraméter 3) =
+hétköznap 6:30-kor bekapcsolja a 3-as relét. Írás a `/timer` oldal űrlapján át (a fájl kézi szerkesztése nem ajánlott).
+
 ## 7. Soros protokoll (fejlesztéshez/diagnosztikához)
 
 Keretezés: `?parancs.` = olvasás, `!parancs.` = írás/művelet (a `.` zárja a keretet) —
@@ -621,6 +787,42 @@ miatt pontot tartalmazó érték (pl. `Okoslak.hu` SSID) sorosan NEM küldhető 
 **[4.10+]** Program-motor: `?prog.` (státusz-dump: pool, programonként állapot/ciklus/futások/
 max µs/hibaszöveg + lokális változók), `!progreload*<id|0=mind>.`, `!progrun*<id>.`,
 `!progen*<id>*<0|1>.` — ld. 10/G.
+**[4.32 / 3.12.51+]** Fiók-visszaállítás: `!format admin.` = CSAK az első (admin) fiók áll vissza
+(név `admin`, jelszó a gyári; a többi fiók marad), `!format users.` = minden fiók, elemjog és
+**[4.x]** minden Cloud-párosítás törlődik, az admin a gyári jelszóra áll (korábban a `format users`
+a neve ellenére csak az admint állította vissza). **[4.32+]** `?fpw.` = a gyári admin-jelszó és
+állapota (`fpw: <jelszó> (admin gyari|modositva)`) — CSAK USB-n, hálózaton nem olvasható. A gyári
+jelszó 4.32-től eszközönként egyedi (első bootkor generált, 8 karakter), a 3.12-n és 4.32 előtt `admin`.
+**[4.39+]** Az eszközönkénti gyári jelszó megszűnt (`?fpw.` nincs): visszaállítás után az admin-jelszó „nincs beállítva”,
+és az első megnyitáskor kötelező megadni (a firmware-be épített Első beállítás lap; `POST /firstsetup`, csak helyi címről).
+`POST /firstsetup` törzse (`application/x-www-form-urlencoded`): `t=<a lapba írt egyszeri jel>&a=<urlenc base64("admin:<jelszó>")>`
+`&p=<urlenc új AP-jelszó>` (az `a` / `p` a szükséges részek szerint), **[4.41+]** és nem kötelezően `&ws=<urlenc házi WiFi neve>`
+`&wpw=<urlenc jelszava>` (üres = nyílt hálózat, különben 8–63 nyomtatható ASCII; a név legfeljebb 32 bájt): ekkor a vezérlő
+STA-módra vált DHCP-vel, és futásidőben újrahúzza a hálózatot. Válasz: `OK` vagy `ERR <kód>` (13 = hibás hálózatnév, 14 = hibás
+WiFi-jelszó). A lap a hálózatlistát (`NETS`) csak a vezérlő saját WiFi-jén át kapja; a `/network` var-blokkja `net_scan` néven
+adja (a saját AP utolsó indítása előtti szken, erősség szerint, legfeljebb 12 név).
+**[4.41.1+]** HÁZI WIFI-PRÓBA A SAJÁT AP MELLETT: ha a `ws` a vezérlő saját WiFi-jén át jön, a mentés után az AP **fent marad**,
+és mellette csatlakozik a STA (nincs futásidejű újrahúzás); közben a rádió-felügyelet (Opta rádió-politika, GIGA failover /
+szerviz-AP) áll. Végpontok (admin-fiók, csak futó próba alatt; különben a kérés a szokásos úton megy tovább):
+`GET /fsstatus` → `{"st":<1 vár|2 csatlakozik|3 fent|4 nem sikerült|5 vége>,"r":<1 fent|-1 nem látható|-2 nem sikerült|-3 nincs cím>,"n":<kör>,"ip":"a.b.c.d","dt":<ms>}`;
+`POST /fssta` `t=<jel>&ws=..&wpw=..` (csak `st=4` után; új adatokkal újra, hibakódok mint fent);
+`POST /fsdone` `t=<jel>` (befejezés: újraindulás a mentett beállítással); `POST /fsskip` `t=<jel>` (a házi WiFi kimarad: a próba
+előtti WiFi-beállítás vissza, újraindulás). A POST-okhoz helyi `Host` és a lap jele kell (`ERR 12` / 403), `a` / `p` nem járhat
+bennük (`ERR 1`). A próba 3 perc `/fsstatus` nélkül vagy 15 perc után magától befejeződik (újraindulás); futó próba alatt a
+`/network` alkalmazása is újraindulást kér. A saját AP az első beállítás előtt (nincs admin-jelszó vagy gyári AP-jelszó) a
+legerősebb környező hálózat csatornáján indul. Soros `!fsprobe.` = próba a futó AP mellett a mentett STA-adatokkal (szerviz;
+kiírja a jelet). evlog: `System,FirstSetup,sta-ok,<cím>|sta-fail|sta-notfound|sta-noip|end-done|end-skip|end-idle|end-timeout`.
+Amíg nincs megadva, az `admin`/`admin` nem belépés: minden API-hívás **403**-at kap (`myIO: the admin password is not set …`).
+A vezérlő saját WiFi-hálózatának gyári jelszava (`myio12345`) ugyanígy csak az első csatlakozásig él: az AP-n át addig csak az
+Első beállítás lap érhető el. `?auth.` = állapot jelszó nélkül (`auth: admin=beallitva|NINCS BEALLITVA ap=beallitva|GYARI`).
+A fiók-visszaállítások az AP-jelszót nem törlik; a gyári AP-jelszó csak a `!rm netjsn.` után jön vissza.
+**[4.42.2 / 3.12.53+]** `!format net.` = hálózat gyári alapra + újraindítás (1,5 s): LAN DHCP-próba, DHCP nélkül a gyári fix cím
+`192.168.1.170` / `255.255.255.0` / átjáró `192.168.1.1`; **[4.x]** WiFi ki (kábel nélkül szerviz-AP), IP-jeladó + mDNS be, az
+AP-jelszó MARAD (= a kijelző „Hálózat alapra” gombja és az Opta USER gomb 5 s hálózati része); DUE-n a slot `globals.xml`
+`ip0..3` / `gw0..3` / `sn0..3` mezői + az app-port (843) és az mDNS kapcsolója „auto” (EEPROM 87/88 = 255). A fiókokhoz nem nyúl.
+evlog: `System,NetReset,<serial|display|button>`. **[4.42.2+]** a kijelző / Opta-gomb hálózati visszaállítása is mindig a
+`192.168.1.170`-et adja tartaléknak (4.41-en a vezérlő akkori címe maradt). **[3.12.53+]** DUE-n a `!format admin.` /
+`!format users.` is naplóz (`System,USERS,reset-admin|reset-all,<serial|display>`; `display` = a kijelző-portról jött keret).
 (`?` + `.` = parancslista, csak dev-bootloaderen.)
 
 ## 8. Shelly-webhook (az egyetlen auth-mentes végpont) **[4.x]**
@@ -632,10 +834,13 @@ GET /shellyhook?t=<8 jegyű token>&sw=<bemenet-index>&ev=<H|P|R>   ← gomb-esem
 GET /shellyhook?t=<token>&sen=<usensorID>&val=<érték>             ← szenzorérték (float, ×10-ként tárolódik)
 ```
 
+**[4.42.9+]** A webhook a HTTPS-es firmware-en is a **80-as porton** marad (a Shelly Gen1 csak http-t tud); a 80 minden
+más kérésre csak átirányít.
+
 Válasz: `200 OK` / `403 DENIED`. Csak olyan `sw`-t fogad el, ami tényleg Shelly-hez van
 kötve. A token a `shelly.json`-ban látszik, `sh_token=1`-gyel újragenerálható.
 
-## 9. App-socket parancsok (port 843)
+## 9. App-socket parancsok (port 843) **[−4.42.9 V4-en: megszűnt; DUE: marad]**
 
 Autentikáció után (2.2) soronként:
 
@@ -845,7 +1050,7 @@ a párosításkor generált ECDSA-kulcs és a hozzárendelt user-slot dönti el.
 
 | `myioc/<devId>/status` | eszköz→bróker (retained) | `online` / `offline` — LWT, **[4.5]** *és* szándékolt lezáráskor (kikapcsolás, bróker-váltás) kiadott búcsú-üzenet |
 | `myioc/<devId>/evt` | eszköz→bróker | események (pl. `pair-ok:<keyId>`) |
-| `myioc/<devId>/perm/<keyId>` | eszköz→bróker (retained) | a kulcs slotjának jog-leírója (lásd lent); **[4.25]** `"x":{"t":1,"cm":880,"ur":1\|2,"fw":"<verzió>"}` képesség-mező; **[4.27]** benne `"p":1` = aláírt feltöltés (`clput`) |
+| `myioc/<devId>/perm/<keyId>` | eszköz→bróker (retained) | a kulcs slotjának jog-leírója (lásd lent); **[4.25]** `"x":{"t":1,"cm":880,"ur":1\|2,"fw":"<verzió>"}` képesség-mező; **[4.27]** benne `"p":1` = aláírt feltöltés (`clput`); **[4.31]** `"w":1` = a webUI lapjai az olvasó-alagúton (főoldal, időzítő, chart, napló, Flow, Program, `req*.js`); **[4.31.1]** `"n":1` = a kulcs átnevezheti magát (`clname`) |
 | `myioc/<devId>/perm/<keyId>/rsp` | eszköz→bróker | **[4.25]** a kulcsra titkosított válasz-chunkok: aláírt olvasás + parancs-nyugta (lásd lent) |
 | `myioc/<devId>/stat` | eszköz→bróker (retained) | állapot-publikálás (későbbi kör) |
 | `myioc/<devId>/aipair` | eszköz→bróker (NEM retained) | **[4.26]** rövid kódos AI-párosítás letétje, a szerver kulcsára titkosítva (lásd lent) |
@@ -877,7 +1082,13 @@ Opta 12 288 bájt); a kliens a következő ablakot új kéréssel kéri.
   beállító oldalak (`setup`, `output`, `input`, `pcaout`, `groups`, `broadlink`, `computherm`, `shelly`,
   `link`, `sensors`, `mqtt`, `ledstrip`, `sg`, `ai`, `alarm`, `expander`, `dali`, `dmx`, `modbus`, `knx`,
   `emanager`). Fájl: a statikus út (bármely jog, a `prog/` user-jognak tiltott), `~q/` és `~sd/` (editor).
-- **Felhőn át soha:** a `cloud`, `network`, `users`, `userpermissions` oldal, az állapotváltó
+  **[4.31]** a webUI többi lapja és adata is (távoli webUI; képesség: `x.w`). Bármely jog: `index` (a főoldal — az üres
+  út nem kérhető), `chart`, `evlog`, `timer`, `dict`, `config` (user-jogú fióknak a `setup` is ezt adja), `reqDefault.js`,
+  `reqTimer.js`, `reqIndex.js`, és az elemenkénti JSON-ok (`relay`, `pca`, `output`, `groups`, `prot`, `joiner`,
+  `sensor` — `d_<név>.json`, `<név>.json`, `<név>.json?desc=0|1`). Editor: `sysdiag`, `flow`, `prog` (kikapcsolt funkció
+  lapja 404), `load`, `save`, `reqGlobals.js`, `reqRelays.js`, `reqSensors.js`, `reqFET.js`, `reqSwitches.js`,
+  `reqSlots.js`, `slots.json`, `ledgame.json`.
+- **Felhőn át soha:** a `cloud`, `network`, `users`, `userpermissions` oldal, a `reqUserpermissions.js`, a fájlkezelő lapja (`fm`), az állapotváltó
   fájlkezelő-GET-ek (`fm_del`, `fm_ren`, `fm_cp`, `fm_mkdir`, `fm_sync`), a `.jsn` beállítás-fájlok
   (jelszót hordozhatnak; kivétel: `flows.jsn`), a `..`-t tartalmazó út, a rejtett rendszer-kötet.
 - **Válasz-chunk** (a `/perm/<keyId>/rsp` payloadja):
@@ -917,11 +1128,18 @@ eddig elküldött hossz.
   firmware a keretet közönséges parancsként értelmezné.
 - Eseménynapló: `System,CLOUD,put-ok|put-deny|put-fail,<slot>,k<keyId>,<út>`; soros `?cloud.`: `CLOUD-PUT` sor.
 
+**[4.31.1] `clname:<név>`** — a kulcs a **saját** megjelenő nevét állítja (a vezérlő Cloud oldalának listája): legfeljebb 16
+nyomtatható ASCII karakter, a `' " \ < > &` jelek nélkül; nyugta `200`, hibás (üres) névre `400 bad name`. Más kulcs nevéhez nem fér
+hozzá. Képesség: a jog-leíró `"x":{…,"n":1}` mezője. A rövid kódos párosítás minden kulcsot „AI”-nak nevez — a csatlakozó (pl. a
+myIO Server, `server.myio.hu`) ezzel azonosítja magát.
+
 **[4.25] A felhős kulcs korlátai** (minden kulcsra, az appéra is): legfeljebb **editor** jog (admin jogú
 slot kulcsa is editorként fut), és tiltott parancsnevek: felhasználók és jogok (`userName`, `pwd`, `rights`,
 `new_userSlot`, `del_userSlot`, `permissionsUser`, `*Permission`), `cl_*`, `CloudSave`, `n_*`, `NetApply`,
 `NetSave`, `lo_net`, `sav_net`, `ip`, `subnet`, `gateway`, `mac`, `ethernetInitTimer`, `OtaCheck`, `Restart`,
-`RdpLock`, `RestorePrevious`, `ReInit`, `LogOut`. A tiltott név `403`-as nyugtát és `deny:` eseményt ad.
+`RdpLock`, `RestorePrevious`, `ReInit`, `LogOut`; **[4.31]** a jelszót vagy tokent író `mq_pw`, `ml_pass`, `sh_pass`,
+`sh_token` is (a `/cmd` aláírt, de nem titkosított — ezek helyben állíthatók). A tiltott név `403`-as nyugtát és `deny:`
+eseményt ad.
 Eseménynapló: `System,CLOUD,cmd-ok|cmd-deny|cmd-block,<slot>,k<keyId>,<parancs, 48 karakter>` (a jelszót
 hordozó párok értéke kicsillagozva).
 
@@ -987,7 +1205,7 @@ párosítás-műveletek és a `CloudSave` is.
 | `cl_bnew=<b64url>` | **[4.4]** `broker.new` provisioning-blob feltöltése (vendor-aláírt bróker-cím-frissítés; sapka 1024 b64-karakter / 768 bájt raw) |
 | `cl_vnack=<seq>` | **[4.5]** gyártói tájékoztató nyugtázása (a szalag elrejtése; csak a megjelenítést zárja le) |
 | `cl_lic=<b64url>` | **[4.6]** licenc-blob beillesztése (vendor-aláírt 'L' boríték; devId-kötött, seq-floorral; prod-ban IS él — ez az offline út) |
-| `cl_feat=<bit>` | **[4.28]** funkció helyi ki/be **váltása** (toggle; `<bit>` = a funkció bit-indexe 0..6, lásd „Funkció-jogok”); **csak admin**, azonnal perzisztál (EEPROM); amit a licenc nem tartalmaz, arra hiba („not in the license”) |
+| `cl_feat=<bit>` | **[4.28]** funkció helyi ki/be **váltása** (toggle; `<bit>` = a funkció bit-indexe 0..7 (a 7 = Inverter Menedzser, 4.42.4+), lásd „Funkció-jogok”); **csak admin**, azonnal perzisztál (EEPROM); amit a licenc nem tartalmaz, arra hiba („not in the license”) |
 
 **broker.new blob** (`cl_bnew`; a kiadó-CLI a repo `broker_new.py`-a): `[ver=1][seq u32 BE]`
 + TLV-mezők (`[type u8][len u16 BE][body]`, ismeretlen type átugorható): `H` host, `P` port
@@ -1046,6 +1264,11 @@ verify-út**; mindig a nagyobb `seq` győz, a forrástól függetlenül (a beég
 | 4 | `0x10` | Modbus | `/modbus` | író-push (WR_SET), tábla-szerkesztés/mentés |
 | 5 | `0x20` | MIA | `/ai` | a perc-tick (tanulás, előfűtés, fűtés-szünet); az élő termosztát-tartások azonnal feloldódnak |
 | 6 | `0x40` | myIO Script | `/prog` | egy program sem fut (ütemezett, kézi, boot) |
+| 7 | `0x80` | Inverter Menedzser **[4.42.4]** | `/inv` | a Menedzser áll (olvasás, kézi módok); egy **futó módot még lezár** (az alapot visszaírja az inverterbe), utána nem kérdez és nem ír; `inv.json` → `{"inv":{"v":1,"lic":0,…}}`, az `inv_*` parancsok hibával térnek vissza |
+
+**[4.42.4] Csak kifejezett joggal (fizetős):** az Inverter Menedzser (`0x80`) NEM része a „minden funkció” alapnak
+(`FEAT_EXPLICIT`): licenc és beégetett alap nélkül, ill. üres fleet-mezőnél (`cloud.features`) nem él; csak a
+fleet adatlapján / a Felhő-kokpitban kipipálva (→ beégetett alap, ill. a licenc `F` maszkja).
 
 Az `Y` (éves) maszk bit 0 = myIO Cloud (`0x01`) — csak kijelzés, a kapu a bróker-ACL.
 
@@ -1249,6 +1472,7 @@ evlog: `System,Expander,NEW|IDENT,addr=N,type=,fw=,proto=,uid=` / `FORGET,addr=N
 | Paraméter | Hatás |
 |---|---|
 | `exs_del*<cím>=1` | ismert, **OFFLINE** panel elfelejtése (rekord + failsafe-diag törlése; a `expfs.jsn`/`expaux.jsn` beállítások maradnak); online panelre elutasítva |
+| `exs_port*<mód>=1` **[4.38]** | a vezérlő SAJÁT RS-485 portjának üzemmódja (MINDEN Optán, a konfigtól függetlenül – JS `exp_rs485cap`; a beépített port címe az első RS485-típusú bővítő-cím, ennek hiányában az első Ext16-típusú, jellemzően 1): `mód` 0 = bővítő-busz, 1 = közvetlen Modbus RTU mester (bővítőpanel nélkül). EEPROM-ba ment (50-es bájt), újraindítás nélkül átáll: az M4 a buszt újraindítja, közvetlen módban a beépített port Modbus-szerepű (ptype 22) panelként jelentkezik be a saját címén (`exp_rs485addr`, UID „OPTA-BUILTIN”), a tábláját a vezérlő őrzi (`mbport.jsn`). JS-változók a /expander lapon: `exp_rs485cap` (1 = a build tudja), `exp_rs485mode` (0/1), `exp_rs485addr`, `exp_builtin` (a beépített port címe, ha most közvetlen módban van, különben 0), `exp_rs485st` (0 nincs adat / 1 fut / 2 átállás / 3 az M4-kép nem ismeri). `info.json`: `"rs485":{"mode":0|1,"addr":n,"st":0..3}`; közvetlen módban **[4.41.4]** a port forgalmi számlálói is (mod 65536): `baud`, `inv` (A/B csere), `tx` (elküldött kérések), `rxb` (vett bájtok), `rxerr` (sérült bájt + túlcsordulás), `rxpar` (ebből paritáshiba), `noise` (eldobott, 4 bájtnál rövidebb zaj-töredék), `skip` (keret, amelyből szemét-bájtot kellett levágni), `stuck` (beragadt adás) – a vonal minősége hálózaton át is mérhető; `modbus.json` panel-objektum: `"bi":1` = ez a beépített port. Soros diag: `?rs485.` Elutasítva: érvénytelen mód / régi M4-kép. |
 | `exs_j13*<cím>*<mód>=1` **[4.21]** | az Ext-RS485 panel J13 (AUX) portjának módja (panel-fw 0.6+): `mód` 0 = auto (második mester-port + híd), 1 = ki → CFG TLV `[0x13 J13][1][mód]` + 0x0C SAVE, a panel ~300 ms múlva újraindul. Elutasítva: offline / régi fw (ROLE_CAPS b2 = J13 hiányzik) / ha ez a vezérlő a J13-on át beszél a panellel (`exp_link` 2). Var-blokk: `exs_j13[]` (mód, 255 = nincs), `exs_j13st[]` (állapot: b0 fut, b1 mester-link él, b2 híd-forgalom, b3 az RS-485 porton is mester; 255 = nincs) — a CFG GET 0.6-tól 5 TLV (15 B: ROLE/ROLE_CAPS/ROLE_PENDING/J13/J13_STATE) |
 | `exs_role*<cím>*<ptype>=1` **[4.20]** | Ext-RS485 szerepváltás (univerzális panel-fw 0.5+): `ptype` 20 = DMX512-kimenet, 22 = Modbus RTU mester → a panelnek 0x04 CFG TLV `[0x10 ROLE][1][ptype]` + 0x0C SAVE; a panel ~300 ms múlva újraindul és az új típussal jelentkezik be. Előtte CFG GET-tel ellenőrzi, hogy a panel univerzális (3 TLV: ROLE 0x10 / ROLE_CAPS 0x11 = b0 DMX, b1 Modbus / ROLE_PENDING 0x12); régi egyszerepű panelen (1 bájtos ACK) elutasítva. A /expander var-blokkja: `exs_role[]` (a panel szerepe = ptype), `exs_rolecap[]` (0 = nincs váltó), `exs_rolepend[]` |
 
@@ -1802,6 +2026,141 @@ uSzenzora azonnal friss). IWDG (~1 s) élesítve; `CFG 0x04 [0x7E][1][1]` (`EXPB
 M64/M65 riasztó, M66/M67 program, M68–M70 MIA, M73–M76 Modbus) a kérés-végi törlés NEM viszi el, amíg egy lap ki nem rajzolta (a `message=`
 változó kiment), legfeljebb 60 s-ig – korábban a nyitott lap JSON-pollja (pl. `mbval.json` 2,5 s) mindet lenyelte. Egyszerre egy kód tartható.
 
+### 10/E.9 Inverter Menedzser – a „myIO inverter” (/inv, inv.json, inv.jsn) **[4.40.0+; vezérlés: 4.42.0+]**
+
+**Mi ez:** az inverter(ek), az akku és a mérők adatai egy egységes mezőkészletben, bármilyen Modbus-eszközből összekötve
+(`_InvCtl.ino`, a mag: `inv_core.h/.cpp`). **A 4.40.0–4.41.x csak olvas; a 4.42.0-tól kézi módokkal ír is (lásd lent: Vezérlés) – gyári alapon a
+vezérlés tiltva és árnyék mód van, tehát frissítés után sem megy ki írás, amíg valaki nem engedélyezi.**
+RS485-busz nélküli buildben a lap és az `inv.json` él, de `"na":1`-et ad (nincs Modbus-út).
+
+**Mezők** (egységek: kW, V, A, %, Hz, kWh; előjel: `bat_p` + = kisütés, `grid_p` + = vétel):
+`soc`, `bat_p`, `bat_u`, `bat_i`, `pv_p`, `grid_p`, `load_p`, `grid_i` / `grid_u` / `load_ph` (L1–L3), `grid_f`, `state`,
+`grid_ok`, `pv_day`, `imp_day`, `exp_day`, `load_day`, `chg_day`, `dis_day`.
+
+**Bekötés – `inv.jsn`** (a gyökérben; hardverfüggő, NEM slot; feltöltés: `PUT /inv.jsn`, utána `inv_reload=1`):
+
+```json
+{ "name": "Deye", "dev": 1, "ctl": "deye_3f", "fuse": 25,
+  "soc":    { "src": "1:588" },
+  "bat_p":  { "src": "1:590", "k": 0.001 },
+  "pv_p":   { "src": ["1:672", "1:673"], "k": 0.001 },
+  "grid_p": { "src": "2:52", "k": -0.001, "bak": "1:625", "max": 15 },
+  "grid_i": { "src": ["2:6", "2:8", "2:10"] },
+  "grid_ok":{ "src": ["1:598", "1:599", "1:600"], "min": 180 },
+  "load_p": { "calc": "pv_p + bat_p + grid_p" },
+  "pv_day": { "calc": "integral(pv_p)" } }
+```
+
+- `src`: `"cím:regiszter"` vagy `"panel:cím:regiszter"` = a Modbus-tábla egy élő mezője (a blokk slave-címe + blokk-kezdet + mező-eltolás,
+  0-alapú drót-cím); panel nélkül az első Modbus-panel, amelyiken megvan. Lista: összeg (legfeljebb 4 forrás), a fázis-mezőknél L1–L3.
+  Rövid alak: `"soc": "1:588"`.
+- `k`: szorzó a mező **mérnöki** értékére (a tábla skálája után): W → kW = 0.001; negatív = előjelfordítás.
+- `bak`: tartalék forrás (`"cím:reg"`, lista, vagy `{ "src":…, "k":… }`; saját `k` nélkül a fő szorzó él).
+- `calc`: mezők összege / különbsége (`"pv_p + bat_p + grid_p"`), vagy `integral(x)`, `integral(+x)`, `integral(-x)` = napi kWh a
+  teljesítményből (éjfélkor és újraindításkor nulláról). Ha `src` is van, az az elsődleges.
+- `max`: elavulási idő s (alap: a mező blokk-periódusának 3-szorosa, legalább 10 s). `min`: a `grid_ok` küszöbe (minden forrás ≥ min).
+- `ctl`: a képesség-recept neve (ma: `deye_3f`, `deye_3f_hv`) vagy `null` = csak mérés. `dev`: a vezérelt inverter Modbus-címe
+  (`1` vagy `"panel:cím"`; alap: a `soc` forrásáé). `fuse`: főbiztosíték A. Ismeretlen kulcsot az olvasó átlép.
+- Hibás fájlnál `inv.json` → `"cfg":2`, `"err":"<mező>: <ok>"`.
+
+**`GET /inv.json`** (szerkesztői jog; csak a gyorstárból, a válasz közben nincs buszforgalom):
+
+```json
+{"inv":{"v":1,"fw":"4.40.0","en":1,"sw":[0,1],"cfg":1,"err":"","name":"Deye","ctl":"deye_3f","ctlk":1,"fuse":25,"t":1796380000,
+ "dev":[2,1,1,1],
+ "f":{"soc":[1,1,800,[62.000]],"grid_i":[1,1,300,[6.100,2.400,2.000]],"load_p":[1,3,2500,[4.700]]},
+ "s":[["1:588",2,1,1,1,62.000,800,2000]],
+ "rd":{"pg":4,"ok":1234,"lost":1,"busy":3,"tx":[14200,15800,41200],"rnd":[71,118]},
+ "bak":{"st":0,"mode":0,"pct":0,"have":1,"t":1796380000,"sn":"2107117509","dev":1,"snok":0,"n":104,"nd":0,"d":[],"err":""},
+ "log":1796380200}}
+```
+
+- `lic` **[4.42.4]**: 1 = a licenc tartalmazza (0-nál a válasz csak `{"v":1,"lic":0,"en":0,"cfg":0}`); `en`: Menedzser be;
+  `sw`: `[vezérlés engedélyezve, árnyék mód]` (4.42.0-tól él; gyári alap `[0,1]`); `cfg`: 0 nincs `inv.jsn`, 1 rendben, 2 hibás;
+  `ctlk`: a recept ismert-e; `dev`: `[panel, cím, állapot (1 online, 0 kiesett, -1 nem tudni), mp az utolsó életjel óta]`.
+- `f` (csak a bekötött mezők): `"név":[állapot, honnan, kor ms, [értékek]]` – állapot: 1 rendben, 2 elavult, 3 még nincs adat,
+  4 a forrás nincs a Modbus-táblában; honnan: 1 forrás, 2 tartalék forrás, 3 számolt. **Nem „rendben” állapotnál az érték-lista üres**
+  (kivétel: az integrál megtartja az addigi összeget).
+- `s` (források): `["cím:reg", panel, mező-sorszám (-1 nincs), minta-állapot (a panel VAL_RD kódja: 1 OK, 2 STALE, 3 kivétel, 4 timeout), van-e érték, érték, kor ms, blokk-periódus ms]`.
+- `rd` (az érték-út mérése): `pg` = VAL_RD lapok / kör, `tx` = egy raw-tranzakció ideje µs `[utolsó, átlag, legnagyobb]`, `rnd` = egy kör ideje ms `[utolsó, legnagyobb]`.
+- `bak`: `st` 0 nincs futás / 1 fut / 2 kész / 3 hiba; `mode` 1 kiinduló mentés, 2 összevetés; `have` 0 nincs fájl / 1 van / 2 nem olvasható;
+  `nd` = eltérő regiszterek száma, `d` = az első 8: `[regiszter, mentett (vagy 1. olvasás), mostani (vagy 2. olvasás)]`; `snok` 1 egyezik / 2 MÁS inverter.
+
+**Parancsok** (`POST`, szerkesztői jog): `inv_en=0|1` (EEPROM 51, eszközszintű), `inv_reload=1` (az `inv.jsn` újraolvasása),
+`inv_bak=1` (kiinduló mentés: a recept tartományai nyers FC3-mal, ≤ 27 regiszter / kérés, **kétszer** olvasva; csak egyezésnél íródik az
+`inv/bak/base.jsn`, ideiglenes fájl → visszaolvasás → átnevezés; meglévő fájlt **nem** ír felül), `inv_bak=2` (újraolvasás + összevetés a mentéssel).
+Deye-tartományok: 0–28, 104–146, 148–177, 178, 191 (104 regiszter, 8 kérés / olvasás).
+
+**Mentés-fájl:** `{"inv_bak":{"v":1,"ctl":"deye_3f","dev":1,"sn":"…","t":<unix>,"fw":"4.40.0","n":104,"r":[[0,[…29 érték]],[104,[…]],[148,[…]],[178,[x]],[191,[y]]]}}`.
+
+**Napló:** `inv_log/i_ÉÉHHNN.csv`, negyedóránként egy sor: `idő, soc %, napelem W, akku W, hálózat W, fogyasztás W` (a negyedóra átlagai),
+`pv_day, imp_day, exp_day, load_day, chg_day, dis_day` (kWh), `lefedettség %`; a nem bekötött / adat nélküli oszlop üres.
+
+**Vezérlés – kézi módok [4.42.0+]** (INVERTER_PLAN 4.2, 5., 6.). A Menedzser az inverternek **csak az időzítő-tábláját** írja (Deye: engedély 146,
+sávkezdetek 148–153, cél-töltöttség 166–171, jelzők 172–177 bit0 = hálózati töltés), FC16-tal; emellett a próba-regisztert (104, ugyanarra az
+értékre), az órát (62–64) és TÖLT-nél a 130-at (hálózati töltés engedély, ha tiltva volt). **Tiltott: 80, 179, 228**; a 142-t (munkamód) nem írja.
+Minden írás előtt az **írás-kapu** dönt (`inv_gate`), utána visszaolvasás + összevetés; hibás / elveszett válasz után nincs vak újraküldés
+(visszaolvas, és csak eltérésnél ír még egyszer). Egy módváltás 2 írás (148–153, majd 166–177).
+
+- **A mód magától lejár:** az inverterbe csak a mostani sáv kerül `[most − előtét, terv szerinti vég + ráhagyás)`, 5 percre kerekítve, az
+  **inverter órája** szerint; a többi idő az *alap*. A terv szerinti végen a vezérlő visszaírja az alapot (újraindítás után 2 perc türelmi
+  idővel); ha a vezérlő kiesik, az inverter a sáv végén maga tér vissza az alapra.
+- **Idegen átállítás:** ha a tábla nem az, amit a Menedzser utoljára hagyott (kijelző, telepítő, más app), automatikusan nem ír bele –
+  a lejárat is csak nyugtáz; kézzel: `inv_accept=1` (admin) vagy `inv_force=1` a mód-kérés előtt.
+- **Állapot:** `inv/state.jsn` (próba-írás, futó mód, lejárat, az utoljára hagyott tábla; csak a kiinduló mentés sorozatszámával érvényes).
+- **Paraméterek:** `slot_N/invmgr.jsn` (feltöltés: `PUT`, utána `inv_mgr=1`): `{"invmgr":{"res":20,"base":0,"base_x":80,"pad":15,"lead":5,"chg":80,"wr_h":12,"dur":120,"clk":1}}`
+  – `res` tartalék % (5–95), `base` 0 önfogyasztás / 1 tartalék-őrző `base_x` %-ig / 2 a telepítő programja (kiinduló mentés) / 3 marad a mód,
+  `pad` ráhagyás perc (0–60), `lead` előtét perc (0–15), `chg` a TÖLT alap célja %, `wr_h` óránkénti írás-keret (1–60; az alapra / a mentésre
+  visszatérő írást nem fogja meg), `dur` alap időtartam perc (5–1350), `clk` az inverter órájának napi igazítása (0/1).
+
+**`inv.json` → `"c"`** (csak ha a recept írni tud):
+
+```json
+"c":{"wr":1,"gate":0,"trial":1,"wmax":12,"mode":[3,20,1796470898,1105,1155],"exp":[1,0],"bud":[2,12,9],"rej":[0,0],"sn":"2410090592",
+ "clk":[1,1,1,-57,12,2026,12,5,11,10,47,1],"gchg":1,
+ "tou":{"age":38,"en":255,"s":[140,615,1105,1155,1630,2105],"p":[12000,12000,12000,12000,12000,12000],"soc":[80,80,20,80,80,80],"f":[1,1,0,1,1,1]},
+ "bl":{"en":255,"s":[100,500,900,1300,1700,2100],"p":[12000,…],"soc":[80,…],"f":[1,…]},
+ "job":{"k":6,"st":2,"auto":0,"sh":0,"skip":0,"gate":0,"ph":12,"t":1796469100,"ms":1345,"wrote":2,"m":[3,20,30,1105,1155],"err":"",
+        "w":[[148,6,1,1,[140,615,1105,1155,1630,2105]],[166,12,1,1,[80,80,20,80,80,80,1,1,0,1,1,1]]],"rb":[]},
+ "mgr":{"st":1,"slot":0,"err":"","res":20,"base":2,"base_x":80,"pad":15,"lead":5,"chg":80,"wr_h":12,"dur":120,"clk":1}}
+```
+
+- `gate`: mit mondana most a kapu egy időzítő-írásra – 0 mehet, 1 árnyék mód, 2 a vezérlés nincs engedélyezve, 3 nincs írni tudó recept,
+  4 nincs kiinduló mentés, 5 más inverter (sorozatszám), 6 még nem volt próba-írás, 8 elfogyott az óránkénti keret. `trial`: volt sikeres próba-írás.
+- `mode`: `[mód (0 nincs, 1 TÖLT, 2 TART, 3 MERÍT), cél %, terv szerinti vég (unix, a vezérlő helyi ideje, mint a "t"), a sáv kezdete, vége (ÓÓPP, az inverter órája)]`.
+- `exp`: `[van „utoljára így hagytuk” tábla, idegen átállítás]`; `bud`: írások `[az utolsó órában, óránkénti keret, ma]`.
+- `rej`: az utolsó elutasított kérés `[ok, kora mp]` – 1 fut már egy művelet, 2 nincs recept, 3 a port offline, 4 a vezérlés tiltva, 5 nincs mentés,
+  6 a vezérlő órája nincs beállítva, 7 mód fut (előbb le kell állítani), 8 admin jog kell, 9 nincs friss hálózati idő, 10 hibás paraméter,
+  11 a Menedzser ki van kapcsolva, 12 recept + mentés kell, 13 a tábla még nincs kiolvasva.
+- `clk`: az inverter órája `[kiolvasva, értelmes, összevethető, eltérés mp (+ = az inverter siet), kora mp, év, hó, nap, óra, perc, mp, friss NTP-időhöz mérve]`.
+  Az utolsó elem 0, ha a vezérlő utolsó sikeres NTP-szinkronja 3 óránál régebbi: az eltérés akkor tájékoztató, és az inverter óráját nem írjuk
+  (**[4.42.3+]**; előtte 2 perc volt a határ, mert az Opta órája két szinkron között ~3,5 %-ot késett). **Futó mód alatt** az óra csak akkor
+  írható, ha a napon belüli eltolás legfeljebb 5 perc (a mód sávja az inverter órájához kötött; a dátum eltérése nem számít).
+- `tou`: az inverter időzítő-táblája, ahogy utoljára kiolvastuk (5 percenként és minden művelet elején): `en` engedély, `s` sávkezdetek (ÓÓPP),
+  `p` max. teljesítmény W, `soc` cél %, `f` jelzők (bit0 = hálózati töltés). `bl`: ugyanez a kiinduló mentésből. `gchg`: a 130-as regiszter (-1 = nincs kiolvasva).
+- `job` (a futó / utolsó művelet): `k` 1 olvasás, 2 próba-írás, 3 visszaírás-próba, 4 teszt-írás, 5 óra, 6 módváltás, 7 vissza az alapra, 8 visszaállítás;
+  `st` 0 nincs / 1 fut / 2 kész / 3 hiba; `auto` magától indult (lejárat, óra, időnkénti olvasás); `sh` árnyék módban futott (semmi nem ment ki);
+  `skip` a lejáratkor idegen átállítás miatt nem írt; `m` a kért mód `[mód, cél %, perc, sáv kezdete, vége]`;
+  `w` írás-csoportok `[kezdő regiszter, darab, eredmény, írások száma, [értékek]]` – eredmény: 0 vár, 1 megírva, 2 árnyék mód (ezt írná), 3 hiba,
+  4 másodszorra megírva, 5 a válasz hibás volt, de a visszaolvasás egyezett (nem kellett újraírni); `rb` az utolsó nem egyező visszaolvasás.
+
+**Vezérlő parancsok** (`POST`): szerkesztői jog – `inv_rd=1` (sorozatszám, óra, tábla újraolvasása), `inv_mgr=1` (az `invmgr.jsn` újraolvasása),
+`inv_soc=<%>` + `inv_min=<perc>` [+ `inv_force=1`] majd `inv_mode=1|2|3` (TÖLT / TART / MERÍT; hiányzó cél / idő = az `invmgr` alapja), `inv_mode=0`
+(a mód vége: az alap), `inv_clock=1` (az inverter órája a vezérlő idejére; csak friss NTP-időből, futó mód alatt nem). **Admin jog** –
+`inv_ctl=0|1` (vezérlés engedélyezve; EEPROM 51 b1), `inv_shadow=0|1` (árnyék mód; b2 fordítva), `inv_trial=1` (próba-írás), `inv_normal=1`
+(visszaállítás a kiinduló mentésre: csak az eltérő, csak az írható regiszterek), `inv_accept=1` (az idegen átállítás elfogadása), `inv_forget=1`
+(a mód elfelejtése írás nélkül); próbához: `inv_a=<regiszter>` + `inv_v=<érték>`… majd `inv_poke=1` (a fehér listán belül), `inv_rw=<db>`
+(ugyanaz az érték vissza), `inv_wmax=<1..27>` (regiszter / írás, újratöltésig). A kérés azonnal visszatér; az eredmény az `inv.json` `c.job`-jában
+(elutasításnál `c.rej`). A felhős parancs legfeljebb szerkesztői jogú: a kapcsolók és a próba-írás csak helyben érhetők el.
+
+**Eseménynapló:** `System,INV,WR` (megírt csoport), `SHADOW` (árnyék módban írná), `DONE`, `ERR`, `SWITCH`, `FOREIGN`, `ACCEPT`, `FORGET`.
+**[4.42.3+]** ezek a sorok MINDIG íródnak, az eseménynapló-kapcsolótól függetlenül (mint az OTA-sorok).
+**A Modbus-port más használói** (`mb_raw`, `mb_scan`, `mb_disc`) a Menedzser művelete alatt elutasítva: a nyers válaszban nincs regiszter-cím.
+
+**Érték-út:** a bekötött mezők a panel (vagy az Opta beépített portja) `0x10 VAL_RD`-jével jönnek, másodpercenként egy körben, nem blokkolva
+(`ExpRawStart` / `ExpRawPoll`), csak azok a 8-as lapok, amelyeken bekötött mező ül; mentés / művelet közben is megy (felváltva a nyers kérésekkel).
+**Soros:** `?inv.` (mezők, források, mérés, mentés, vezérlés, az utolsó művelet, az időzítő-tábla).
+
 ### 10/G.1 Fájlformátum, direktívák
 
 - Fájl `prog/N.txt`: tetszőleges sorvég (`\n` / `\r\n`), UTF-8 (azonosítók ASCII; `#name`-ben és
@@ -2220,12 +2579,17 @@ const st   = await (await fetch(base + '/sens_out.json', {headers: hdr})).json()
 await fetch(base + '/command:r_INV=5', {headers: hdr});   // válasz HTML, nem kell parse-olni
 ```
 
+A vezérlő saját, már belépett lapjáról (pl. egy böngészőt kezelő AI-asszisztens) az `Authorization` fejléc
+elhagyható: a böngésző a megjegyzett belépést a lap saját címére küldött kérésekhez is hozzáteszi
+(`await fetch('/sens_out.json')`).
+
 ## 12. Buktatók (fontos!)
 
-1. **×10 fixpont** mindenhol: 21,5 °C = `215`; a PCA-szint viszont 0–255 nyers érték.
+1. **Fixpont:** a hőmérők `temp` mezője ×100 (21,5 °C = `2150`), a küszöbök, a pára és az univerzális szenzor ×10
+   (21,5 °C = `215`); a PCA-szint viszont 0–255 nyers érték.
 2. **Kulcsok hiányozhatnak** a JSON-ból (jog-szűrés) — iterálj a kapott kulcsokon,
    ne fix indexeken.
-3. **Egy kérés egyszerre**, `Connection: close`, poll ≥ 1 s — a vezérlő socketjei végesek.
+3. **Egy kérés egyszerre**, poll ≥ 1 s — a vezérlő socketjei végesek (kapcsolat-újrahasználat 4.42.13-tól: 2.3, 7. pont).
 4. A `command:` válasza HTML nyugta, **nem** tartalmazza az új állapotot — poll-ból olvasd vissza.
 5. Csoport-ID: a parancsok 1–20-at és 501–520-at is elfogadnak; a JSON mindig 501+-t ad vissza.
 6. A billenő (toggle) konfig-parancsok (`relaysInvert=<id>`, az MQTT-kapcsolók `mq_en` /
