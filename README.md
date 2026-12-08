@@ -1,5 +1,7 @@
 # myIO MCP Server
 
+[![SmarthomeNinja/myio-mcp MCP server](https://glama.ai/mcp/servers/SmarthomeNinja/myio-mcp/badges/score.svg)](https://glama.ai/mcp/servers/SmarthomeNinja/myio-mcp)
+
 **Talk to your home.** myIO MCP connects AI assistants such as Claude to a [myIO](https://myio.hu/en/)
 smart home controller, so you can ask the house in plain words how warm the children's room is, what
 happened today, or to lower the blinds.
