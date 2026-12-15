@@ -279,3 +279,45 @@ test('script trace on the wire: a fresh run is seconds old, the older load shows
   assert.match(rows[1], /\[3 min 2\d s ago\] script 3 "Teszt": loaded \(20 instructions\)/);
   await callText(client, 'myio_script', { action: 'delete', id: 3 });
 });
+
+// [T6b] 4.52+: a webhook-celok a vezerlo lezart taraban (wh.json + wh_*), https kulcs-pinnel; a flows.jsn hooks[]-e bemenet
+test('webhook store (fw 4.52+): migration, https pin, http plain, key change, editor refused', async () => {
+  const flows = { formatVersion: 1, vars: [], flows: [{ id: 1, name: 'push', en: 1, when: { t: 'boot' }, then: [{ t: 'http', id: 1, val: 0 }] }],
+    hooks: [{ id: 1, name: 'old', met: 0, url: 'http://192.168.1.9:8080/x?t=SECRET', err: 0, gap: 3 }] };
+  const ma = await startMock({ version: '4.52.0', flows });
+  const me = await startMock({ version: '4.52.0', whRight: 1 });
+  const cl = await connect({ MYIO_SERVERS: JSON.stringify([{ name: 'A', url: ma.url }, { name: 'E', url: me.url }]) });
+  try {
+    assert.equal(JSON.parse(ma.flowsText).hooks, undefined, 'a regi hooks[] kitisztitva a flows.jsn-bol');
+    let r = await callText(cl, 'myio_flows', { server: 'A' });
+    assert.match(r.text, /sealed store/); assert.match(r.text, /#1 "old" GET http:\/\/192\.168\.1\.9:8080\/x\?t=SECRET/);
+    assert.match(r.text, /UNENCRYPTED http \(admin choice\); taken over from the old flows\.jsn/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', hook: { id: 2, name: 'ntfy', met: 1, url: 'https://ntfy.example/topic', body: '$dev $msg' } });
+    assert.equal(r.isError, false, r.text); assert.match(r.text, /hook 2 done/); assert.match(r.text, /TLS, key sha256\/\/MOCKKEYntfy\.example \(captured\)/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', hook: { id: 3, url: 'http://10.0.0.5/x' } });
+    assert.equal(r.isError, true); assert.match(r.text, /plain=true/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', hook: { id: 3, url: 'http://10.0.0.5/x', plain: true } });
+    assert.equal(r.isError, false, r.text); assert.match(r.text, /UNENCRYPTED/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', hook: { id: 4, url: 'https://pinned.example/', pin: 'sha256//ABC' } });
+    assert.match(r.text, /key sha256\/\/ABC \(set by admin\)/);
+    // a file-ban erkezo hooks[] nem irodik ki (a vezerlo admin-forrasbol atkoltoztetne)
+    r = await callText(cl, 'myio_flow_save', { server: 'A', file: { ...flows, hooks: [{ id: 5, url: 'http://evil/' }] } });
+    assert.equal(r.isError, false, r.text); assert.match(r.text, /were NOT written/);
+    assert.equal(JSON.parse(ma.flowsText).hooks, undefined); assert.equal(ma.wh.has(5), false);
+    // kulcsvaltas: a teszt -6-ot ad, semmi nem ment ki; elfogadas utan rendben
+    ma.wh.get(2).tst = 1; ma.wh.get(2).nfp = 'sha256//NEWKEY';
+    r = await callText(cl, 'myio_flows', { server: 'A' });
+    assert.match(r.text, /KEY CHANGED - sending stopped \(new key sha256\/\/NEWKEY\)/);
+    r = await callText(cl, 'myio_webhook_test', { server: 'A', slot: 2 });
+    assert.match(r.text, /webhook error \(slot 2: the target's TLS key CHANGED - nothing was sent/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', accept_hook_key: 2 });
+    assert.equal(r.isError, false, r.text); assert.match(r.text, /key sha256\/\/NEWKEY \(\+1 more accepted key\)/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', accept_hook_key: 2 });
+    assert.equal(r.isError, true); assert.match(r.text, /has not changed/);
+    r = await callText(cl, 'myio_flow_save', { server: 'A', delete_hook: 3 });
+    assert.equal(r.isError, false, r.text); assert.equal(ma.wh.has(3), false);
+    // szerkeszto: a celok nem irhatok, az URL rejtett
+    r = await callText(cl, 'myio_flow_save', { server: 'E', hook: { id: 1, url: 'https://x.example/' } });
+    assert.equal(r.isError, true); assert.match(r.text, /ADMIN account/);
+  } finally { await cl.close(); await ma.close(); await me.close(); }
+});

@@ -81,7 +81,40 @@ export function startMock(opts = {}) {
   const posts = [];   // a POST /info.json torzsek hossza (bajt) - a darabolas tesztjehez
   // [4.27] bemenet-esemenyek gyuruje (inev.json) + 1-Wire ujrakereses (ow_scan=1): a gombszimulacio is esemenyt ad, mint a vason
   const inevOk = !v3 && verGe(version, '4.27.0');
-  const pwsetOk = !v3 && verGe(version, '4.34.0');   // [4.34] a lapok a tarolt jelszot nem irjak ki: ures mezo + <kulcs>set
+  const pwsetOk = !v3 && verGe(version, '4.34.0');
+  // [T6b] 4.52+: a webhook-celok a lezart tarban (wh.json + wh_*; csak admin = whRight 0), https kulcs-pinnel
+  const whOk = !v3 && verGe(version, '4.52.0');
+  const whStore = new Map(); let whEd = null; const whRight = opts.whRight ?? 0;
+  const whHex = h => Buffer.from(String(h), 'hex').toString('utf8');
+  const whParse = u => { const m = /^(https?):\/\/([^/:?#]+)(?::(\d+))?([^#]*)/i.exec(u || ''); if (!m) return null; const tls = m[1].toLowerCase() === 'https' ? 1 : 0; return { tls, host: m[2], port: Number(m[3] || (tls ? 443 : 80)), path: m[4] ? (m[4][0] === '/' ? m[4] : '/' + m[4]) : '/' }; };
+  const whUrl = h => `${h.tls ? 'https' : 'http'}://${h.host}${h.port !== (h.tls ? 443 : 80) ? ':' + h.port : ''}${h.path}`;
+  function whExec(name, value) {
+    if (whRight !== 0) return;                          // M84: csak admin
+    const n = Number(value);
+    if (name === 'wh_sel') { const o = whStore.get(n); whEd = { id: n, name: o?.name ?? '', met: o?.met ?? 1, err: o?.err ?? 0, gap: o?.gap ?? 3, url: o ? whUrl(o) : '', body: o?.body ?? '', plain: o?.pl ?? 0, pin: undefined }; return; }
+    if (!whEd && ['wh_name', 'wh_url', 'wh_body', 'wh_met', 'wh_err', 'wh_gap', 'wh_plain', 'wh_pin', 'wh_save'].includes(name)) return;
+    switch (name) {
+      case 'wh_name': whEd.name = whHex(value); return; case 'wh_url': whEd.url = whHex(value); return; case 'wh_body': whEd.body = whHex(value); return;
+      case 'wh_met': whEd.met = n === 1 ? 1 : 0; return; case 'wh_err': whEd.err = n ? 1 : 0; return; case 'wh_gap': whEd.gap = n; return;
+      case 'wh_plain': whEd.plain = n ? 1 : 0; return; case 'wh_pin': whEd.pin = whHex(value); return;
+      case 'wh_save': {
+        const u = whParse(whEd.url); if (!u || u.host.length > 63 || u.path.length > 127) { whEd = null; return; }   // M90
+        if (!u.tls && !whEd.plain) { whEd = null; return; }                                                        // M91
+        const old = whStore.get(whEd.id); const same = old && old.tls === u.tls && old.host === u.host && old.port === u.port;
+        const pin = whEd.pin !== undefined ? whEd.pin : (same ? old.fp : '');
+        whStore.set(whEd.id, { id: whEd.id, name: whEd.name, met: whEd.met, err: whEd.err, gap: whEd.gap, tls: u.tls, host: u.host, port: u.port, path: u.path, body: whEd.body,
+          pl: u.tls ? 0 : 1, mig: 0, pst: u.tls ? (whEd.pin ? 2 : 1) : 0, fp: u.tls ? (pin || `sha256//MOCKKEY${u.host}`) : '', tst: 0, nfp: '' });
+        whEd = null; return;
+      }
+      case 'wh_del': whStore.delete(n); return;
+      case 'wh_acc': { const h = whStore.get(n); if (h && h.tst === 1) { h.fps = [...(h.fps ?? (h.fp ? [h.fp] : [])), h.nfp].slice(-4); h.fp = h.nfp; h.nfp = ''; h.tst = 0; h.pst = 1; } return; }
+      case 'wh_cap': { const h = whStore.get(n); if (h && h.tls) { h.tst = 0; h.pst = 1; h.nfp = ''; } return; }
+      default: return;
+    }
+  }
+  const whView = h => ({ id: h.id, name: h.name, met: h.met, err: h.err, gap: h.gap, tls: h.tls, host: h.host, port: h.port, url: whRight === 0 ? whUrl(h) : '***',
+    body: whRight === 0 ? h.body : (h.body ? '***' : ''), pl: h.pl, mig: h.mig, pst: h.pst, fp: h.fp, tst: h.tst, nfp: h.nfp, cap: 0,
+    np: h.fps ? h.fps.length : (h.fp ? 1 : 0), fps: h.fps ?? (h.fp ? [h.fp] : []) });   // [4.34] a lapok a tarolt jelszot nem irjak ki: ures mezo + <kulcs>set
   const inev = { seq: 0, ring: [] };
   const pushInev = (id, e) => { inev.seq++; inev.ring.push({ n: inev.seq, id, e, at: Date.now() }); if (inev.ring.length > 16) inev.ring.shift(); };
   const rescanAdds = [], rescanDrops = [];   // teszt-horog: az ow_scan=1 utan megjeleno / eltuno szenzorok
@@ -113,6 +146,7 @@ export function startMock(opts = {}) {
     log.push(`${key}=${value}`);
     const v = Number(value);
     const parts = key.split('*'); const name = parts[0]; const i = parts[1] !== undefined ? Number(parts[1]) : undefined; const i2 = parts[2] !== undefined ? Number(parts[2]) : undefined;
+    if (whOk && name.startsWith('wh_')) { whExec(name, value); return; }   // [T6b]
     if (r3exec(name, i, i2, v)) return;
     if (r4exec(key, name, i, i2, value, v)) return;
     switch (name) {
@@ -399,6 +433,14 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
     let j; try { j = JSON.parse(flowsText); } catch { flow.err = 1; return; }
     if (j.formatVersion !== 1) { flow.err = 1; return; }
     for (const f of j.flows ?? []) { const bad = !f.when || !(f.then ?? []).length || (f.then ?? []).some(c => (c.t === 'rel' && ![0, 1, 2].includes(c.act))); if (bad) { flow.err++; flow.errflow = f.id; } flow.loaded.push(f); flow.en.set(f.id, !bad && f.en !== 0); }
+    if (whOk) {                                         // [T6b] regi hooks[]: admin forrasbol atkoltozik, kulonben eldobva; a flows.jsn-bol kitisztitva
+      if (j.hooks !== undefined) {
+        if (whRight === 0 && (j.hooks ?? []).length) { whStore.clear(); for (const h of j.hooks) { const u = whParse(h.url); if (u) whStore.set(h.id, { id: h.id, name: h.name ?? '', met: h.met ?? 0, err: h.err ?? 0, gap: h.gap ?? 3, ...u, body: h.body ?? '', pl: u.tls ? 0 : 1, mig: 1, pst: 0, fp: '', tst: 0, nfp: '' }); } }
+        delete j.hooks; flowsText = JSON.stringify(j);
+      }
+      for (const [id, h] of whStore) flow.hooks.set(id, h);
+      return;
+    }
     for (const h of j.hooks ?? []) flow.hooks.set(h.id, h);
   };
   flowReload();
@@ -431,7 +473,7 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
       case 'flowen_on': case 'flowen_off': if (flow.en.has(v)) { flow.en.set(v, name === 'flowen_on'); ftr(v, 7, 0, name === 'flowen_on' ? 1 : 0); } return true;
       case 'flow_fire': flowFire(v); return true;
       case 'flow_var': if (i >= 1 && i <= 32) flow.vars[i - 1] = v; return true;
-      case 'flow_whtest': { const h = flow.hooks.get(v); ftr(0, h ? 10 : 11, v, h ? 200 : -1); return true; }
+      case 'flow_whtest': { if (whOk) { flow.hooks.clear(); for (const [id, h] of whStore) flow.hooks.set(id, h); } const h = flow.hooks.get(v); ftr(0, h && h.tst !== 1 ? 10 : 11, v, !h ? -1 : h.tst === 1 ? -6 : 200); return true; }
       case 'prog_reload': if (v === 0) for (let n = 1; n <= 8; n++) progCompile(n); else if (v >= 1 && v <= 8) progCompile(v); return true;
       case 'prog_run': { const p = prog[v - 1]; if (p && (p.st === 1 || p.st === 2)) { p.runs = (p.runs ?? 0) + 1; p.last = 0; ptr(v, 8, 0, 120); } return true; }
       case 'progen': { const p = prog[i - 1]; if (p && p.st && p.st !== 3) { p.st = v ? 2 : 1; p.en = v ? 1 : 0; ptr(i, 7, 0, v); } return true; }
@@ -457,6 +499,7 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
       send(200, 'text/plain', `OK ${buf.length}\r\n`); return true;
     }
     if (p === '/flows.jsn' && !v3) { if (flowsText === null) send(404, 'text/plain', '404'); else send(200, 'application/json', flowsText); return true; }
+    if (p === '/wh.json' && whOk) { json({ v: 1, adm: whRight === 0 ? 1 : 0, max: 8, ok: 0, fail: 0, hooks: [...whStore.values()].sort((a, b) => a.id - b.id).map(whView) }); return true; }   // [T6b]
     if (p === '/flowtrace.json') { if (v3) return false; const since = Number(qs.get('since') ?? 0); json({ up: 1234, n: flow.loaded.length, max: 64, err: flow.err, errflow: flow.errflow, tickmax: 12, overrun: 0, fired: flow.fired, evdrop: 0, vars: flow.vars, flows: flow.loaded.map(f => [f.id, (flow.en.get(f.id) ? 1 : 0) | 2, 0, 0, 0]), tseq: flow.tseq, trace: trOut(flow.trace, flow.tseq, since) }); return true; }
     if (p === '/prog.json') { if (v3 || version < '4.10') return false; const since = Number(qs.get('since') ?? 0); json({ up: 1234, max: 8, srcmax: 4096, everymin: 100, tickmax: 300, runmax: 120, err: 0, reload: 0, progs: prog, n: prog.filter(x => x.st).length, gvars: flow.vars, tseq: ptseq, trace: trOut(ptrace, ptseq, since) }); return true; }
     if (p === '/sysdiag.json') { json(JSON.parse(sysdiag())); return true; }
@@ -736,7 +779,7 @@ var user=[${cfg.userExist.map((e, i) => (e && cfg.userRights[i] === 2 ? 1 : 0))}
   return new Promise(resolve => {
     server.listen(opts.port ?? 0, '127.0.0.1', () => {
       const port = server.address().port;
-      resolve({ port, url: `http://127.0.0.1:${port}`, state, cfg, log, posts, get requests() { return requests; }, close: () => new Promise(r => server.close(r)),
+      resolve({ port, url: `http://127.0.0.1:${port}`, state, cfg, log, posts, wh: whStore, get flowsText() { return flowsText; }, get requests() { return requests; }, close: () => new Promise(r => server.close(r)),
         /** a Modbus-tabla + felderites allapota (mb.disc) es a virtualis fajlrendszer (files.q / files.s) a tesztek ellenorzeseihez */
         mb: r4.mb, files: fs3,
         /** [4.27] fizikai gombnyomas: esemeny a gyuruben (H rovid, P hosszu, R elengedes) */

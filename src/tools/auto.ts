@@ -29,6 +29,29 @@ export async function readFlows(c: MyIOClient): Promise<{ file: FlowsFile; exist
 }
 export const flowTrace = (c: MyIOClient, since?: number) => c.getJson<FlowTrace>(since ? `flowtrace.json?since=${since}` : 'flowtrace.json');
 
+// [T6b] webhook-celok: 4.52+ a vezerlo LEZART taraban (wh.json; admin teljes URL, szerkeszto csak host), regebben a flows.jsn hooks[]-e
+export interface WhJson { v?: number; adm?: number; max?: number; ok?: number; fail?: number; hooks?: FlowHook[]; }
+export async function readHooks(c: MyIOClient, file: FlowsFile): Promise<{ hooks: FlowHook[]; store: boolean; adm: boolean }> {
+  if (!(await c.supports(FEAT.webhookStore))) return { hooks: file.hooks ?? [], store: false, adm: true };
+  const j = await c.getJson<WhJson>('wh.json');
+  return { hooks: j.hooks ?? [], store: true, adm: !!j.adm };
+}
+const whHex = (s: string) => Buffer.from(s, 'utf8').toString('hex');
+export function hookText(h: FlowHook, store: boolean): string {
+  const where = store && h.url === '***' ? `${h.tls ? 'https' : 'http'}://${h.host}${h.port && h.port !== (h.tls ? 443 : 80) ? ':' + h.port : ''}/...` : (h.url ?? '');
+  const st: string[] = [];
+  if (store) {
+    if (h.tls) {
+      if (h.tst === 1) st.push(`KEY CHANGED - sending stopped (new key ${h.nfp}); an admin accepts it with accept_hook_key=${h.id} or recapture_hook_key=${h.id}`);
+      else if (h.tst === 2) st.push('unsupported key');
+      else st.push(h.pst ? `TLS, key ${h.fp}${(h.np ?? 1) > 1 ? ` (+${(h.np ?? 1) - 1} more accepted key${(h.np ?? 1) > 2 ? 's' : ''})` : ''}${h.pst === 2 ? ' (set by admin)' : ' (captured)'}` : 'TLS, key not captured yet');
+      if (h.tst === 3) st.push('last TLS handshake failed');
+    } else st.push('UNENCRYPTED http (admin choice)');
+    if (h.mig) st.push('taken over from the old flows.jsn');
+  }
+  return `  #${h.id} "${h.name ?? ''}" ${h.met ? 'POST' : 'GET'} ${where}${h.err ? ' (also on ERROR log lines)' : ''}${h.body && h.body !== '***' ? ` body "${h.body}"` : ''}${st.length ? ' [' + st.join('; ') + ']' : ''}`;
+}
+
 export async function flowNamer(c: MyIOClient, file: FlowsFile): Promise<{ namer: FlowNamer; outputs: Set<number> }> {
   const names = await c.names();
   const devs = decodeDevices(names, names);
@@ -37,7 +60,7 @@ export async function flowNamer(c: MyIOClient, file: FlowsFile): Promise<{ namer
   const q = (s?: string) => (s ? ` "${s}"` : '');
   const kind = (id: number) => (id <= 100 ? 'relay' : id <= 116 ? 'FET' : id <= 999 ? 'group' : 'PCA');
   const vars = new Map((file.vars ?? []).map(v => [v.id, v.name]));
-  const hooks = new Map((file.hooks ?? []).map(h => [h.id, h.name]));
+  const hooks = new Map((await readHooks(c, file)).hooks.map(h => [h.id, h.name]));   // [T6b] 4.52+: wh.json
   return {
     outputs: new Set(devs.map(d => d.id)),
     namer: {
@@ -52,9 +75,9 @@ export async function flowNamer(c: MyIOClient, file: FlowsFile): Promise<{ namer
   };
 }
 
-export async function flowLimits(c: MyIOClient, outputs?: Set<number>) {
+export async function flowLimits(c: MyIOClient, outputs?: Set<number>, hookIds?: Set<number>) {
   const i = (await c.info()).info;
-  return { rq: num(i.RQ, 64), pcaq: num(i.PCAQ, 0), senq: num(i.SENQ, 100), fet: [...(outputs ?? [])].some(id => id >= 101 && id <= 116), outputs };
+  return { rq: num(i.RQ, 64), pcaq: num(i.PCAQ, 0), senq: num(i.SENQ, 100), fet: [...(outputs ?? [])].some(id => id >= 101 && id <= 116), outputs, hookIds };
 }
 const issuesText = (iss: Issue[]) => iss.map(i => `  ${i.level === 'error' ? 'ERROR' : 'warning'} ${i.where}: ${i.msg}`).join('\n');
 
@@ -102,7 +125,8 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
       const named = new Map((file.vars ?? []).map(v => [v.id, v]));
       const vl = vals.map((v, i) => ({ id: i + 1, v })).filter(x => x.v || named.has(x.id));
       if (vl.length) L.push('variables: ' + vl.map(x => `var${x.id}${named.get(x.id)?.name ? ` "${named.get(x.id)!.name}"` : ''}=${x.v}`).join(', '));
-      if (file.hooks?.length) L.push('webhooks:\n' + file.hooks.map(h => `  #${h.id} "${h.name ?? ''}" ${h.met ? 'POST' : 'GET'} ${h.url}${h.err ? ' (also on ERROR log lines)' : ''}${h.body ? ` body "${h.body}"` : ''}`).join('\n'));
+      const wh = await readHooks(c, file);   // [T6b] 4.52+: a lezart tarbol (szerkesztonek csak a host)
+      if (wh.hooks.length) L.push(`webhooks${wh.store ? ' (sealed store on the controller' + (wh.adm ? '' : '; full URL only for an admin') + ')' : ''}:\n` + wh.hooks.map(h => hookText(h, wh.store)).join('\n'));
     }
     return text(L.join('\n'));
   });
@@ -110,7 +134,9 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
   server.registerTool('myio_flow_save', {
     title: 'Create / change / delete Flow rules',
     description: 'Edit flows.jsn and reload the engine (no restart). Give ONE of: flow (a whole rule object; replaces the rule with the same id or adds it), '
-      + 'delete (flow id), variable {id,name,init} / delete_variable, hook {id,name,met,url,body,err,gap} / delete_hook, or file (the complete flows.jsn). '
+      + 'delete (flow id), variable {id,name,init} / delete_variable, hook {id,name,met,url,body,err,gap,plain,pin} / delete_hook / accept_hook_key / recapture_hook_key, or file (the complete flows.jsn). '
+      + 'Firmware 4.52+: webhook targets live in the controller\'s sealed store (admin only): https:// is pinned to the target\'s key (captured at the first connection, or pin="sha256//..."), '
+      + 'http:// needs plain=true (the data and any token travel readable); a target whose key changed stops sending until accept_hook_key / recapture_hook_key (admin). '
       + 'The rule is validated against the controller\'s card rules first; nothing is written on error. dry_run=true only validates. '
       + 'Card format (keys are short): WHEN t=sens{src:thermo|hum|usens, ch|id, op:gt|lt, val x10, hyst x10} | scmp | out{id, dir 0 off/1 on/2 any} | time{min, days} | sun{ev:rise|set, off} | var{id, op, val} | boot | mbdev{p: panel, a: Modbus slave 0=any, ev:lost|back}; '
       + 'AND t=sens | scmp | out{id, on 0|1} | twin{from, to, days} | var | psim{id, on 0|1} | mbdev{p, a, on 0|1}; THEN t=rel|grp{id, act 0 off/1 on/2 toggle} | pca|fet{id, val 0..255} | delay{s|m} | var{id, op:set|inc|dec, val} | log{val} | msg | http{id: webhook slot, val} | psim{id, act 0 stop/1 start/2 toggle}. '
@@ -120,8 +146,12 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
       delete: z.number().int().optional().describe('flow id to delete'),
       variable: z.object({ id: z.number().int(), name: z.string().optional(), init: z.number().int().optional() }).optional(),
       delete_variable: z.number().int().optional(),
-      hook: z.object({ id: z.number().int(), name: z.string().optional(), met: z.number().int().optional(), url: z.string(), body: z.string().optional(), err: z.number().int().optional(), gap: z.number().int().optional() }).optional(),
+      hook: z.object({ id: z.number().int(), name: z.string().optional(), met: z.number().int().optional(), url: z.string(), body: z.string().optional(), err: z.number().int().optional(), gap: z.number().int().optional(),
+        plain: z.boolean().optional().describe('4.52+: required for an http:// (unencrypted) target'),
+        pin: z.string().optional().describe('4.52+: optional key fingerprint of an https target (sha256//<base64> or 64 hex); empty = capture at the next connection') }).optional(),
       delete_hook: z.number().int().optional(),
+      accept_hook_key: z.number().int().optional().describe('4.52+: accept the CHANGED key of this webhook slot - it is ADDED to the accepted keys (up to 4; a service on several servers with different keys, e.g. ntfy.sh, needs each once) (admin)'),
+      recapture_hook_key: z.number().int().optional().describe('4.52+: drop the stored key; the next connection captures the target\'s current key (admin)'),
       file: z.union([z.string(), z.record(z.string(), z.any())]).optional().describe('the complete flows.jsn (replaces everything)'),
       dry_run: z.boolean().optional(),
       server: S,
@@ -130,9 +160,50 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
   }, async (a) => {
     const g = gate(ctx, 'config'); if (g) return g;
     const c = reg.pick(a.server);
-    const ops = ['flow', 'delete', 'variable', 'delete_variable', 'hook', 'delete_hook', 'file'].filter(k => (a as Record<string, unknown>)[k] !== undefined);
-    if (ops.length !== 1) return fail(`give exactly one of flow / delete / variable / delete_variable / hook / delete_hook / file (got ${ops.join(', ') || 'none'})`);
+    const ops = ['flow', 'delete', 'variable', 'delete_variable', 'hook', 'delete_hook', 'accept_hook_key', 'recapture_hook_key', 'file'].filter(k => (a as Record<string, unknown>)[k] !== undefined);
+    if (ops.length !== 1) return fail(`give exactly one of flow / delete / variable / delete_variable / hook / delete_hook / accept_hook_key / recapture_hook_key / file (got ${ops.join(', ') || 'none'})`);
     const cur = await readFlows(c);
+    // [T6b] 4.52+: a webhook-celok a lezart tarban - wh_* parancsok (csak admin), a flows.jsn-t nem erinti
+    const whStore = await c.supports(FEAT.webhookStore);
+    if (['hook', 'delete_hook', 'accept_hook_key', 'recapture_hook_key'].includes(ops[0]) && (whStore || ops[0].includes('key'))) {
+      if (!whStore) return fail(`${c.name}: ${ops[0]} needs firmware 4.52+ (webhook targets with key pinning)`);
+      const wb = await readHooks(c, cur.file);
+      if (!wb.adm) return fail(`${c.name}: webhook targets can only be changed by an ADMIN account (this connection is editor level, or it goes through the cloud)`);
+      const before = wb.hooks;
+      const slot = (a.hook as FlowHook | undefined)?.id ?? (a.delete_hook ?? a.accept_hook_key ?? a.recapture_hook_key) as number;
+      if (!(slot >= 1 && slot <= 8)) return fail('webhook slot must be 1..8');
+      const old = before.find(h => h.id === slot);
+      let cmd: string;
+      if (a.hook) {
+        const h = a.hook as FlowHook & { plain?: boolean; pin?: string };
+        if (!/^https?:\/\/./i.test(h.url ?? '')) return fail('hook.url must start with https:// (recommended) or http://');
+        if (/^http:\/\//i.test(h.url!) && !h.plain) return fail('an http:// target is unencrypted (data and any token readable on the network): set plain=true to choose it explicitly, or use https://');
+        if (a.dry_run) return text(`Dry run OK (webhook ${slot} ${old ? 'replaced' : 'added'}); nothing written.`);
+        cmd = `wh_sel=${slot}&wh_name=${whHex(h.name ?? '')}&wh_met=${h.met ?? 1}&wh_url=${whHex(h.url!)}&wh_body=${whHex(h.body ?? '')}`
+          + `&wh_err=${h.err ?? 0}&wh_gap=${h.gap ?? 3}&wh_plain=${h.plain ? 1 : 0}${h.pin !== undefined ? '&wh_pin=' + whHex(h.pin) : ''}&wh_save=1`;
+      } else {
+        if (!old) return fail(`no webhook in slot ${slot}`);
+        if (a.accept_hook_key !== undefined && old.tst !== 1) return fail(`webhook ${slot}: its key has not changed (nothing to accept)`);
+        if (a.recapture_hook_key !== undefined && !old.tls) return fail(`webhook ${slot} is http (no key)`);
+        if (a.dry_run) return text(`Dry run OK (${ops[0]} ${slot}); nothing written.`);
+        cmd = a.delete_hook !== undefined ? `wh_del=${slot}` : a.accept_hook_key !== undefined ? `wh_acc=${slot}` : `wh_cap=${slot}`;
+      }
+      await c.command(cmd);
+      await sleep(a.hook || a.recapture_hook_key !== undefined ? 2500 : 300);   // mentes / ujra-befogas utan a vezerlo kezfogas-probaval rogziti a kulcsot
+      const after = (await readHooks(c, cur.file)).hooks;
+      const now = after.find(h => h.id === slot);
+      let wantHost = '';
+      try { if (a.hook) wantHost = new URL((a.hook as FlowHook).url!).hostname.toLowerCase(); } catch { wantHost = '?'; }
+      const ok = a.delete_hook !== undefined ? !now
+        : a.hook ? !!now && (now.host ?? '').toLowerCase() === wantHost && now.met === ((a.hook as FlowHook).met ?? 1)
+        : !!now && now.tst !== 1;
+      if (!ok) return fail(`${c.name}: the controller did not apply ${ops[0]} ${slot} - check the URL (https://host[:port]/path; http:// only with plain=true; `
+        + 'at most 63-char host, 127-char path, 95-char body) and the key fingerprint format (sha256//<base64> or 64 hex).');
+      const L = [`${c.name}: ${ops[0]} ${slot} done (sealed store).`];
+      if (now) L.push(hookText(now, true));
+      if (old && ops[0] !== 'accept_hook_key' && ops[0] !== 'recapture_hook_key') L.push(`previous version (to undo): ${JSON.stringify(old)}`);
+      return text(L.join('\n'));
+    }
     let file: FlowsFile;
     let what = '';
     let previous: unknown;
@@ -178,8 +249,14 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
         previous = file.hooks!.splice(i, 1)[0]; what = `deleted webhook ${a.delete_hook}`;
       }
     }
+    let hookNote = '';
+    if (whStore && file.hooks !== undefined) {         // [T6b] a flows.jsn-be hooks[] nem kerul (a vezerlo admin-forrasbol atkoltoztetne, mas forrasbol eldobna)
+      if ((file.hooks ?? []).length) hookNote = `\nnote: the ${file.hooks!.length} hooks[] entr${file.hooks!.length > 1 ? 'ies' : 'y'} in the file were NOT written - firmware 4.52+ keeps webhook targets in its sealed store; use hook=... (admin).`;
+      delete file.hooks;
+    }
     const { namer, outputs } = await flowNamer(c, file);
-    const iss = validateFlows(file, await flowLimits(c, outputs));
+    const hookIds = whStore ? new Set((await readHooks(c, file)).hooks.map(h => h.id)) : undefined;
+    const iss = validateFlows(file, await flowLimits(c, outputs, hookIds));
     const errors = iss.filter(i => i.level === 'error');
     const preview = focus !== undefined ? '\n' + flowText(file.flows.find(f => f.id === focus)!, namer) : '';
     if (errors.length) return fail(`Not written - ${errors.length} error(s):\n${issuesText(iss)}${preview}`);
@@ -190,7 +267,7 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
     await sleep(900);
     let tr: FlowTrace | undefined;
     try { tr = await flowTrace(c); } catch { tr = undefined; }
-    const L = [`${c.name}: ${what}; flows.jsn written (${n} B) and reloaded.`];
+    const L = [`${c.name}: ${what}; flows.jsn written (${n} B) and reloaded.${hookNote}`];
     if (iss.length) L.push(issuesText(iss));
     if (tr) {
       L.push(`engine: ${tr.n}/${tr.max} flows loaded${tr.err ? `, ! ${tr.err} parse error(s) (last bad flow ${tr.errflow}) - that flow is disabled` : ', no parse errors'}`);
@@ -256,7 +333,8 @@ export function registerAutomationTools(server: McpServer, ctx: ToolContext): vo
 
   server.registerTool('myio_webhook_test', {
     title: 'Test a webhook',
-    description: 'Fire webhook slot 1..8 (as loaded from flows.jsn hooks[]) once, without the gap brake, and report the HTTP result from the trace. GIGA/Opta 4.4.1+. Editor/admin level.',
+    description: 'Fire webhook slot 1..8 once (firmware 4.52+: from the controller\'s sealed target store; older: flows.jsn hooks[]), without the gap brake, and report the HTTP result from the trace '
+      + '(4.52+: -6 = the https target\'s key changed and nothing was sent). GIGA/Opta 4.4.1+. Editor/admin level.',
     inputSchema: { slot: z.number().int().min(1).max(8), server: S },
     annotations: { ...WR, openWorldHint: true },
   }, async ({ slot, server: sv }) => {

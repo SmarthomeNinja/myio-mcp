@@ -159,6 +159,8 @@ export const FEAT = {
   sysdiag: { v3: '3.12.0', v4: '4.0.0' } as MinVersion,
   metrics: { v4: '4.4.1' } as MinVersion,
   webhooks: { v4: '4.4.1' } as MinVersion,
+  // [T6b] a webhook-celok a vezerlo LEZART taraban (whk.jsn): olvasas wh.json, iras wh_* (csak admin); https kulcs-pinnel
+  webhookStore: { v4: '4.52.0' } as MinVersion,
   fmSync: { v4: '4.4.3' } as MinVersion,
   // 4. kor: integraciok es bovitok
   shelly: { v4: '4.1.0' } as MinVersion,

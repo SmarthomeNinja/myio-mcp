@@ -9,7 +9,14 @@
 export interface FlowCard { t: string; [k: string]: unknown; }
 export interface FlowDef { id: number; name?: string; en?: number; when?: FlowCard; and?: FlowCard[]; then?: FlowCard[]; [k: string]: unknown; }
 export interface FlowVar { id: number; name?: string; init?: number; }
-export interface FlowHook { id: number; name?: string; met?: number; url?: string; body?: string; err?: number; gap?: number; }
+export interface FlowHook {
+  id: number; name?: string; met?: number; url?: string; body?: string; err?: number; gap?: number;
+  // [T6b] 4.52+ (wh.json): tls 1 = https; host (szerkesztonek az url / body "***", felhon at a host is); pl = admin-valasztotta
+  // titkositatlan; mig = a regi flows.jsn-bol atvett; pst 0 nincs kulcs / 1 rogzitett / 2 az admin adta meg; fp / nfp =
+  // sha256//<b64> (rogzitett / kulcsvaltasnal az uj); tst 0 rendben / 1 kulcsvaltas (all) / 2 nem tamogatott kulcs / 3 TLS-hiba
+  tls?: number; host?: string; port?: number; pl?: number; mig?: number; pst?: number; fp?: string; tst?: number; nfp?: string; cap?: number;
+  np?: number; fps?: string[];   // [T6b] kulcs-keszlet: legfeljebb 4 elfogadott kulcs celonkent (tobbszerveres szolgaltatas, pl. ntfy.sh)
+}
 export interface FlowsFile { formatVersion: number; vars?: FlowVar[]; flows: FlowDef[]; hooks?: FlowHook[]; [k: string]: unknown; }
 
 export const FLOW_LIMITS = { flows: 64, and: 8, then: 16, vars: 32, hooks: 8, str: 223 };
@@ -28,7 +35,7 @@ const CARD_KEYS: Record<string, string[]> = {
   psim: ['id', 'act', 'on'], mbdev: ['p', 'a', 'ev', 'on'],
 };
 
-export interface FlowLimits { rq: number; pcaq: number; senq: number; fet?: boolean; outputs?: Set<number>; }
+export interface FlowLimits { rq: number; pcaq: number; senq: number; fet?: boolean; outputs?: Set<number>; hookIds?: Set<number>; }   // [T6b] hookIds: 4.52+ - a vezerlo lezart taraban letezo webhook-slotok
 export interface Issue { level: 'error' | 'warning'; where: string; msg: string; }
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
@@ -50,7 +57,7 @@ export function validateFlows(f: unknown, lim: FlowLimits): Issue[] {
   if (f.flows.length > FLOW_LIMITS.flows) err('file', `at most ${FLOW_LIMITS.flows} flows (got ${f.flows.length}) - the rest is dropped`);
   for (const k of Object.keys(f)) if (!['formatVersion', 'flows', 'vars', 'hooks'].includes(k)) warn('file', `unknown top-level key "${k}" (ignored by the controller)`);
 
-  const hookIds = new Set<number>();
+  const hookIds = new Set<number>(lim.hookIds ?? []);   // [T6b] 4.52+: a lezart tar slotjai (a flows.jsn-ben nincs hooks[])
   if (f.hooks !== undefined) {
     if (!Array.isArray(f.hooks)) err('hooks', '"hooks" must be an array');
     else (f.hooks as unknown[]).forEach((h, i) => {
@@ -59,7 +66,7 @@ export function validateFlows(f: unknown, lim: FlowLimits): Issue[] {
       if (!isInt(h.id) || h.id < 1 || h.id > FLOW_LIMITS.hooks) err(w, `id must be 1..${FLOW_LIMITS.hooks}`);
       else if (hookIds.has(h.id)) err(w, `duplicate hook id ${h.id}`); else hookIds.add(h.id);
       if (h.met !== undefined && h.met !== 0 && h.met !== 1) err(w, 'met must be 0 (GET) or 1 (POST)');
-      if (typeof h.url !== 'string' || !/^http:\/\//i.test(h.url)) err(w, 'url must be a string starting with http:// (no TLS on this path)');
+      if (typeof h.url !== 'string' || !/^http:\/\//i.test(h.url)) err(w, 'url must be a string starting with http:// (no TLS on this path; firmware 4.52+ keeps webhook targets in its sealed store with https - use hook=...)');
       for (const k of ['url', 'body', 'name'] as const) {
         const v = h[k];
         if (v === undefined) continue;
@@ -182,7 +189,7 @@ export function validateFlows(f: unknown, lim: FlowLimits): Issue[] {
         break;
       }
       case 'delay': { const s = num('s') ?? 0, m = num('m') ?? 0; if (s < 0 || m < 0 || (!s && !m)) err(w, 'delay needs s (seconds) and/or m (minutes) > 0'); break; }
-      case 'http': { const id = num('id'); if (id === undefined || id < 1 || id > FLOW_LIMITS.hooks) err(w, `id must be the webhook slot 1..${FLOW_LIMITS.hooks}`); else if (!hookIds.has(id)) warn(w, `webhook slot ${id} is not defined in hooks[]`); break; }
+      case 'http': { const id = num('id'); if (id === undefined || id < 1 || id > FLOW_LIMITS.hooks) err(w, `id must be the webhook slot 1..${FLOW_LIMITS.hooks}`); else if (!hookIds.has(id)) warn(w, `webhook slot ${id} is not defined (no webhook target in that slot)`); break; }
       case 'psim': {                                   // jelenlet-szimulacio [4.24]: THEN act 1 indit / 0 leallit / 2 valt, AND on 0|1
         const id = num('id'); if (id === undefined || !Number.isInteger(id) || id < 1 || id > PSIM_MAX) err(w, `id must be the presence-simulation profile 1..${PSIM_MAX}`);
         if (ctx === 'then' && ![0, 1, 2].includes(c.act as number)) err(w, 'act must be 0 (stop), 1 (start) or 2 (toggle)');
@@ -292,7 +299,10 @@ export const FLOW_TRACE_EV: Record<number, string> = {
   1: 'fired', 2: 'AND failed', 3: 'action', 4: 'delay started', 5: 'done', 6: 'event lost', 7: 're-trigger dropped', 8: 'error', 9: 'manual fire',
   10: 'webhook sent', 11: 'webhook error',
 };
-const WH_ERR: Record<number, string> = { [-1]: 'gap brake / empty slot', [-2]: 'queue full', [-3]: 'DNS failed', [-4]: 'connect failed', [-5]: 'timeout' };
+const WH_ERR: Record<number, string> = { [-1]: 'gap brake / empty slot', [-2]: 'queue full', [-3]: 'DNS failed', [-4]: 'connect failed', [-5]: 'timeout',
+  // [T6b] 4.52+
+  [-6]: "the target's TLS key CHANGED - nothing was sent; an admin must accept the new key or capture it again",
+  [-7]: 'TLS handshake failed', [-8]: 'unencrypted target without the admin\'s explicit choice', [-9]: 'unsupported target key (only EC P-256 / RSA 2048-4096)' };
 /** a trace-sor elso eleme: az esemeny KORA ms-ban (a fw `_now - e.ms`-t ad, NEM boot ota mert idot) -> "12 s ago", "54 min 48 s ago" */
 export function traceAgeText(ageMs: number): string {
   if (!Number.isFinite(ageMs) || ageMs < 0) return '? ago';

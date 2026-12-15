@@ -20,7 +20,7 @@ import { flowText, decodeFlowLive, flowTraceText, traceNewest, progText, FlowDef
 import { fmtSysdiag, logLineLevel, yymmdd, RESET_CAUSE } from './model_diag.js';
 import { flowReference } from './docs.js';
 import { ToolContext, devices, usensOrEmpty, thermostatsOf, logUrl } from './tools/common.js';
-import { readFlows, flowTrace, flowNamer, flowLimits, readProg } from './tools/auto.js';
+import { readFlows, flowTrace, flowNamer, flowLimits, readProg, readHooks } from './tools/auto.js';
 import { miaText, sgText } from './tools/integr.js';
 import { expText } from './tools/bus.js';
 
@@ -319,7 +319,7 @@ export function registerPrompts(server: McpServer, ctx: ToolContext): void {
         return [`${used.length} rule(s); used ids: ${used.join(', ') || 'none'}; limits: RQ=${lim.rq}, PCAQ=${lim.pcaq}, SENQ=${lim.senq}`,
           ...(file.flows ?? []).map(f => flowText(f, namer, live.get(f.id))),
           (file.vars ?? []).length ? 'variables: ' + file.vars!.map(x => `var${x.id} "${x.name ?? ''}" init ${x.init ?? 0}`).join(', ') : 'no named variables',
-          (file.hooks ?? []).length ? 'webhooks: ' + file.hooks!.map(h => `#${h.id} "${h.name ?? ''}"`).join(', ') : 'no webhooks'].join('\n');
+          await readHooks(c, file).then(w => w.hooks.length ? 'webhooks: ' + w.hooks.map(h => `#${h.id} "${h.name ?? ''}"${w.store ? (h.tls ? ' (https)' : ' (http, unencrypted)') : ''}`).join(', ') : 'no webhooks')].join('\n');   // [T6b] 4.52+: wh.json
       }),
       await section('Outputs (id, name, state)', async () => { const { list } = await devices(c); return list.filter(d => d.name).map(d => `${d.type} ${fmtDevice(d)}`).join('\n') || 'no named outputs'; }),
       await section('Sensors (thermo ch = 1-Wire id, hum ch = humidity id - 101, usens id)', async () => {
