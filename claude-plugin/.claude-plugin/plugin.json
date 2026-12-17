@@ -1,7 +1,7 @@
 {
   "name": "myio",
   "displayName": "myIO Smart Home",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Work with a myIO smart home controller: answers from the official myIO documentation, step-by-step troubleshooting, and reading and controlling your own controller through the myIO Cloud.",
   "author": {
     "name": "myIO Smart Home Zrt.",

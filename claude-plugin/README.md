@@ -38,10 +38,6 @@ You can end the connection at any time: delete its key on the controller's myIO 
 
 The full guide: https://myio.hu/en/blog/talk-to-your-home
 
-## Without the myIO Cloud, on your home network
-
-myIO MCP is the free, open-source local server in this repository. It works with every myIO controller (V3, V4 GIGA and V4 Opta) over the home network, and it is not part of this plugin. In the Claude desktop app, install it as a desktop extension (`.mcpb`) from the [myIO Downloads](https://myio.hu/en/downloads) page; for Claude Code and other MCP clients, see the [repository README](https://github.com/SmarthomeNinja/myio-mcp#readme). Its tools have the same names, so both skills work with it too.
-
 ## What data goes where
 
 - **myIO Documentation** sends Claude's search words and the ids of the sections it reads to myIO's server at docs-mcp.myio.hu, which runs on Cloudflare. We do not save the search words; Cloudflare's operating log keeps the time and outcome of the requests for at most one week.
